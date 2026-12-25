@@ -1,6 +1,30 @@
 //
 // webui_fs.cpp
 //
+// BMC64 - A bare metal Commodore emulator for Raspberry Pi
+// Copyright (C) 2026 aminch <https://github.com/aminch>
+//
+// This program is free software: you can redistribute it and/or modify
+// it under the terms of the GNU General Public License as published by
+// the Free Software Foundation, either version 3 of the License, or
+// (at your option) any later version.
+//
+// This program is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+// GNU General Public License for more details.
+//
+// You should have received a copy of the GNU General Public License
+// along with this program.  If not, see <https://www.gnu.org/licenses/>.
+//
+// Modified for BMA800XL from BMC64's src/webui/webui_fs.cpp: protects the
+// Atari emulator's configuration files; BMC64's profile and keyboard map
+// files are removed. Uploads fill a 64 KB buffer before each SD write and
+// log their speed. The USB sticks are volumes USB, USB2 and USB3 (paths
+// "USB:/..."), while plugged in.
+//
+// Modified for BMApple2, BMAtariST, BMNeXT and BMDOS.
+//
 // Modified for BMA800XL: protects the Atari emulator's configuration
 // files; BMC64's profile and keyboard map files are removed.
 // Changed for BMCoco, BMApple2, BMAtariST and BMNeXT, and for BMDOS: the
@@ -8,17 +32,6 @@
 // their speed (BMA800XL). The USB sticks are volumes USB, USB2 and USB3
 // (paths "USB:/..."), while plugged in.
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
-//
-//     https://www.apache.org/licenses/LICENSE-2.0
-//
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
 
 #include "webui_fs.h"
 #include "webui.h"
@@ -302,7 +315,7 @@ boolean IsAutostartable(const char *clean) {
 // The boot configuration files. Upload and delete refuse them (in any
 // folder); the editor's save endpoint is the only way the web UI changes them.
 const char *const kConfigFiles[] = {
-    "wpa_supplicant.conf", "cmdline.txt", "config.txt",
+    "wpa_supplicant.conf", "cmdline.txt", "config.txt", "video.txt",
 };
 
 boolean IsConfigFile(const char *name) {
@@ -318,10 +331,17 @@ boolean IsEditableName(const char *name) {
   return IsConfigFile(name) || CiEqual(name, "bmdos.cfg");
 }
 
-// The config files are editable only in the volume root.
+// The config files are editable only in the volume root, and a profile's
+// (src/port/profiles.c) in its folder.
 boolean IsEditablePath(const char *clean) {
   if (clean[0] != '/') return FALSE;
   const char *base = strrchr(clean, '/') + 1;
+  if (strncmp(clean, "/profiles/", 10) == 0) {
+    const char *in_folder = strchr(clean + 10, '/');
+    if (in_folder == 0) return CiEqual(base, "active.txt");
+    return in_folder + 1 == base &&
+           (CiEqual(base, "bmdos.cfg") || CiEqual(base, "profile.txt"));
+  }
   return base == clean + 1 && IsEditableName(base);
 }
 
@@ -567,8 +587,8 @@ int ListEntry(void *ctx, const sd_info *info) {
 
   r->Write("{\"name\":");
   JsonString(r, info->name);
-  r->Printf(",\"size\":%lu,\"dir\":%s,\"mtime\":\"",
-            (unsigned long) info->size, info->is_dir ? "true" : "false");
+  r->Printf(",\"size\":%llu,\"dir\":%s,\"mtime\":\"",
+            (unsigned long long) info->size, info->is_dir ? "true" : "false");
   WriteDateTime(r, &info->mtime);
   r->Write("\"");
   char child[560];
@@ -693,7 +713,7 @@ void WebUiFsDownload(CSocket *socket, const char *query) {
     webhttp::SendText(socket, 404, "Not Found", "cannot open file\n");
     return;
   }
-  uint32_t size = sd_size(file);
+  uint64_t size = sd_size(file);
 
   const char *base = clean;
   for (const char *p = clean; *p != '\0'; p++) {
@@ -719,12 +739,12 @@ void WebUiFsDownload(CSocket *socket, const char *query) {
   int hn = snprintf(header, sizeof(header),
                     "HTTP/1.1 200 OK\r\n"
                     "Content-Type: application/octet-stream\r\n"
-                    "Content-Length: %lu\r\n"
+                    "Content-Length: %llu\r\n"
                     "Content-Disposition: attachment; filename=\"%s\"\r\n"
                     "Connection: close\r\n"
                     "Cache-Control: no-store\r\n"
                     "\r\n",
-                    (unsigned long) size, safe_name);
+                    (unsigned long long) size, safe_name);
   if (hn <= 0 || (unsigned) hn >= sizeof(header) ||
       !webhttp::SendAll(socket, header, (unsigned) hn)) {
     sd_close(file);
@@ -1057,6 +1077,43 @@ void WebUiFsRename(CSocket *socket, const char *query) {
 
 // ---- autostart ----
 
+// The emulator opens files on its own core, through stdio, so it gets the path
+// with its volume ("SD:/dos/x.img", "USB:/dos/x.img"). FALSE if it is too
+// long, with the response sent.
+static boolean VolumePath(CSocket *socket, const char *clean, char *out,
+                          unsigned size) {
+  int n = clean[0] == '/'
+              ? snprintf(out, size, "%s:%s", circle_get_disk_volume(), clean)
+              : snprintf(out, size, "%s", clean);
+  if ((unsigned) n >= size) {
+    webhttp::SendText(socket, 400, "Bad Request", "path too long\n");
+    return FALSE;
+  }
+  return TRUE;
+}
+
+boolean WebUiFsImagePath(CSocket *socket, const char *query, char *out,
+                         unsigned size) {
+  char clean[560];
+  if (ResolveTarget(socket, query, clean, sizeof(clean), TRUE) != 0) {
+    return FALSE;
+  }
+  sd_info info;
+  if (sd_stat_info(clean, &info) != SD_OK || info.is_dir) {
+    webhttp::SendText(socket, 404, "Not Found", "no such file\n");
+    return FALSE;
+  }
+  return VolumePath(socket, clean, out, size);
+}
+
+void WebUiFsSendJson(CSocket *socket, const char *json) {
+  CChunkedResponse r(socket, 200, "OK", "application/json");
+  for (const unsigned char *p = (const unsigned char *) json; *p != '\0'; p++) {
+    EmitUtf8(&r, *p < 0x80 ? *p : kCp850High[*p - 0x80]);
+  }
+  r.Finish();
+}
+
 void WebUiFsAutostart(CSocket *socket, const char *query) {
   char clean[560];
   if (ResolveTarget(socket, query, clean, sizeof(clean), TRUE) != 0) {
@@ -1074,15 +1131,8 @@ void WebUiFsAutostart(CSocket *socket, const char *query) {
     return;
   }
 
-  // Runs later on the emulator core, through stdio, so it gets the path
-  // with its volume ("SD:/disks/x.dmg", "USB:/disks/x.dmg").
   char volume_path[600];
-  if ((unsigned) (clean[0] == '/'
-                      ? snprintf(volume_path, sizeof(volume_path), "%s:%s",
-                                 circle_get_disk_volume(), clean)
-                      : snprintf(volume_path, sizeof(volume_path), "%s", clean)) >=
-      sizeof(volume_path)) {
-    webhttp::SendText(socket, 400, "Bad Request", "path too long\n");
+  if (!VolumePath(socket, clean, volume_path, sizeof(volume_path))) {
     return;
   }
   // Failures are only logged there.

@@ -46,7 +46,13 @@
 
 #include "../host.h"
 #include "bmdos.h"
+#include "diskwrites.h"
+#include "media.h"
 #include "osd.h"
+#include "profiles.h"
+#include "screen_capture.h"
+#include "webjob.h"
+#include "../update/update.h"
 
 #ifndef BMDOS_VERSION
 #define BMDOS_VERSION "dev"
@@ -57,11 +63,13 @@ double bmdos_clock_now(void);   /* clock.c */
 extern unsigned bmdos_sound_rate;   /* coreopts.c */
 
 /* The frame buffer: big enough for SVGA's 1280x1024. */
-#define FB_W 1280
-#define FB_H 1024
+#define FB_W BMDOS_FB_W
+#define FB_H BMDOS_FB_H
 /* The menu's area. */
 #define OSD_W 640
 #define OSD_H 460
+/* The updater's screen (src/update/update_host.c) is a little taller. */
+#define UPDATE_H 480
 
 /* ---- Settings ---------------------------------------------------------------- */
 
@@ -101,6 +109,7 @@ static uint32_t *fb32_pixels;     /* the 32-bit frame buffer, NULL if none */
 static int fb32_pitch_px;
 static int depth = 16;            /* the one shown: 16 or 32 */
 static int osd_view;
+static int updating;               /* the updater has the screen */
 static int pic_w = 640, pic_h = 400;
 static double pic_aspect = 4.0 / 3.0;
 static double refresh_rate = 60.0;
@@ -113,7 +122,9 @@ uint16_t *bmdos_framebuffer(int *pitch_px)
 
 static void apply_view(void)
 {
-	if (osd_view)
+	if (updating)
+		host_video_set_view(0, 0, OSD_W, UPDATE_H, (double) OSD_W / UPDATE_H);
+	else if (osd_view)
 		host_video_set_view(0, 0, OSD_W, OSD_H, (double) OSD_W / OSD_H);
 	else
 		host_video_set_view(0, 0, pic_w, pic_h, pic_aspect * host_option_double("aspect", 1.0));
@@ -202,6 +213,7 @@ static void core_video(const void *data, unsigned w, unsigned h, size_t pitch)
 		w = FB_W;
 	if (h > FB_H)
 		h = FB_H;
+	bmdos_capture_picture(data, w, h, pitch);
 	if (depth == 32) {
 		for (y = 0; y < h; y++)
 			memcpy(fb32_pixels + y * fb32_pitch_px, (const uint8_t *) data + y * pitch, w * 4);
@@ -543,7 +555,7 @@ static void process_input(void)
 	/* The mouse moves since the last frame, as the core reads them. */
 	mouse_dx = mouse_dy = 0;
 	if (host_mouse_read(&dx, &dy, &buttons)) {
-		double speed = host_option_int("mouse_speed", 100) / 100.0;
+		double speed = bmdos_setting_int("mouse_speed", 100) / 100.0;
 		mouse_dx = (int) (dx * speed);
 		mouse_dy = (int) (dy * speed);
 		mouse_buttons = buttons;
@@ -556,7 +568,9 @@ static void process_input(void)
 			continue;
 		}
 		if (usage == KEY_MENU) {
-			if (pressed)
+			if (pressed && (host_key_modifiers() & 0x22))
+				bmdos_capture_key();
+			else if (pressed)
 				open_menu = TRUE;
 			continue;
 		}
@@ -743,13 +757,16 @@ static bool core_environment(unsigned cmd, void *data)
 	case RETRO_ENVIRONMENT_SET_MEMORY_MAPS:
 	case RETRO_ENVIRONMENT_SET_SUPPORT_ACHIEVEMENTS:
 		return true;
+	case RETRO_ENVIRONMENT_SET_DISK_CONTROL_EXT_INTERFACE:
+		bmdos_media_interface(data);
+		return true;
 	case RETRO_ENVIRONMENT_SHUTDOWN:
 		/* DOS asked to switch the PC off: BMDOS starts it again. */
 		LOG("the PC switched itself off\n");
 		core_shut_down = TRUE;
 		return true;
 	default:
-		/* No OpenGL (SET_HW_RENDER), MIDI device, disk control, network
+		/* No OpenGL (SET_HW_RENDER), MIDI device, network
 		   packets: the core does without them. */
 		return false;
 	}
@@ -769,7 +786,9 @@ const char *bmdos_content(void)
 void bmdos_load_content(const char *path)
 {
 	snprintf(content, sizeof content, "%s", path != NULL ? path : "");
-	save_setting("content", content);
+	bmdos_setting_save("content", content);
+	/* The disks in the drives were for what ran before. */
+	bmdos_media_forget();
 	restart_wanted = TRUE;
 }
 
@@ -832,7 +851,7 @@ const char *bmdos_pad_type_name(int type)
 
 int bmdos_pad_type(int pad)
 {
-	const char *v = host_option(pad == 0 ? "pad1_type" : "pad2_type", "auto");
+	const char *v = bmdos_setting(pad == 0 ? "pad1_type" : "pad2_type", "auto");
 	int i;
 	for (i = 0; i < N_PAD_TYPES; i++)
 		if (strcmp(v, pad_types[i].setting) == 0)
@@ -853,7 +872,7 @@ void bmdos_set_pad_type(int pad, int type)
 {
 	if (type < 0 || type >= N_PAD_TYPES)
 		return;
-	save_setting(pad == 0 ? "pad1_type" : "pad2_type", pad_types[type].setting);
+	bmdos_setting_save(pad == 0 ? "pad1_type" : "pad2_type", pad_types[type].setting);
 	bmdos_apply_pad_types();
 }
 
@@ -915,7 +934,7 @@ static int start_core(void)
 	take_geometry(&av.geometry);
 	LOG("DOSBox Pure running: %ux%u, %.2f Hz, sound %u Hz\n", av.geometry.base_width,
 	    av.geometry.base_height, av.timing.fps, ao_rate);
-	core_ready = TRUE;
+	bmdos_media_started(TRUE);
 	return TRUE;
 }
 
@@ -923,6 +942,7 @@ static int start_core(void)
    stays initialised, to be given content again. */
 static void stop_core(void)
 {
+	bmdos_media_started(FALSE);
 	retro_unload_game();
 	core_ready = FALSE;
 	/* keyboard_cb stays: DOSBox Pure sets it once, in retro_init(), not
@@ -938,6 +958,7 @@ static void stop_core(void)
 static void sync_files(void)
 {
 	int fd;
+	bmdos_disk_flush();
 	fflush(NULL);
 	for (fd = 3; fd < 64; fd++)
 		fsync(fd);
@@ -963,6 +984,8 @@ static void watch_usb_sticks(void)
 			int on_it = root != NULL && content[0] != '\0'
 			            && strncmp(content, root, strlen(root)) == 0;
 			LOG("USB stick %d out%s\n", i + 1, on_it ? ": the PC's content was on it" : "");
+			if (!on_it)
+				bmdos_media_stick_out(root);
 			osd_notify(on_it ? "USB stick out: the PC's content was on it" : "USB stick out");
 			if (on_it) {
 				content_gone = TRUE;
@@ -1009,7 +1032,7 @@ void emu_autostart_interrupt(const char *path)
 
 int bmdos_pending_requests(void)
 {
-	return request_power >= 0 || request_coldstart || request_autostart;
+	return request_power >= 0 || request_coldstart || request_autostart || bmdos_job_pending();
 }
 
 static void power(int off)
@@ -1035,6 +1058,7 @@ static void handle_requests(void)
 		LOG("web UI: restart\n");
 		restart_wanted = TRUE;
 	}
+	bmdos_do_jobs(JOBS_RUNNING);
 	if (request_power >= 0) {
 		int off = request_power;
 		request_power = -1;
@@ -1042,16 +1066,35 @@ static void handle_requests(void)
 	}
 }
 
+/* The updater takes the screen, or gives it back. */
+void bmdos_updating(int on)
+{
+	updating = on;
+	clear_framebuffer();
+	bmdos_osd_view(on);
+}
+
 static double last_sync_time;
 
 void bmdos_idle(void)
 {
 	double now = host_time();
+	if (updating) {
+		/* The PC hasn't started, and the updater has files open. */
+		bmdos_refuse_captures();
+		bmdos_do_jobs(JOBS_UPDATING);
+		if (request_power >= 0)
+			power(request_power);
+		return;
+	}
 	feed_silence();
+	bmdos_disk_tick();
 	if (now - last_sync_time >= 1.0) {
 		last_sync_time = now;
 		sync_files();
 	}
+	bmdos_refuse_captures();
+	bmdos_do_jobs(JOBS_MENU);
 	if (request_power >= 0)
 		handle_requests();
 }
@@ -1114,6 +1157,37 @@ void bmdos_status_text(char *text, size_t size)
 	         "ARM %u MHz, %u C", speed_percent, refresh_rate, core_percent, mhz, celsius);
 }
 
+/* The SD card and USB sticks, in the 10 s of the speed line, if they were
+   used (circle_fatfs_sectorcache_patch.diff; not in the PC simulator).
+   DOSBox waits for each read and write, and a small write takes a card
+   about as long as a much bigger one, so those of one sector are counted.
+   The log's own few writes don't make a line by themselves. From
+   BMAtariST. */
+#ifndef BMDOS_HOST_LIBC
+void fatfs_disk_stats(unsigned long long stats[9]);
+
+static void report_card(void)
+{
+	static unsigned long long last[9];
+	unsigned long long total[9], d[9];
+	int i;
+	fatfs_disk_stats(total);
+	for (i = 0; i < 9; i++) {
+		d[i] = total[i] - last[i];
+		last[i] = total[i];
+	}
+	if (d[2] != 0 || d[4] > 10)
+		LOG("card: %llu reads (%llu cached), %llu KB in %.2f s; "
+		    "%llu writes (%llu of one sector), %llu KB in %.2f s, slowest %.0f ms\n",
+		    d[0], d[1], d[2] / 2, d[3] / 1e6,
+		    d[4], d[5], d[6] / 2, d[7] / 1e6, total[8] / 1e3);
+}
+#else
+static void report_card(void)
+{
+}
+#endif
+
 /* Every 10 s: how many frames were shown against the display's refresh,
    how much of the time the core took, the ARM's clock and temperature, and
    where the rest went (the kernel's three parts of showing a frame). */
@@ -1144,6 +1218,8 @@ static void report_speed(double now)
 	}
 	memset(prof_ticks, 0, sizeof prof_ticks);
 	sound_report();
+	report_card();
+	bmdos_disk_report();
 	speed_since = now;
 	speed_frames = 0;
 	speed_core = 0.0;
@@ -1244,6 +1320,7 @@ void bmdos_main(void)
 		for (;;)
 			host_sleep_us(1000000);
 	}
+	bmdos_profiles_start();
 	fb_pitch_px = pitch / 2;
 	fb32_pixels = host_video_init32(&pitch32);
 	fb32_pitch_px = pitch32 / 4;
@@ -1252,6 +1329,11 @@ void bmdos_main(void)
 	apply_view();
 	host_display_match_rate(60.0);
 	measure_refresh_rate();
+
+	/* An update waiting on the card shows its screen before the PC starts,
+	   and reboots if it is installed (src/update/). */
+	update_run_if_pending();
+
 	open_sound();
 	feed_silence();
 
@@ -1262,7 +1344,9 @@ void bmdos_main(void)
 	make_folder(system_dir);
 	bmdos_card_path(save_dir, sizeof save_dir, "dos", "saves");
 	make_folder(save_dir);
-	snprintf(content, sizeof content, "%s", host_option("content", ""));
+	snprintf(content, sizeof content, "%s", bmdos_setting("content", ""));
+	if (bmdos_profiles_message()[0] != '\0')
+		osd_notify(bmdos_profiles_message());
 	LOG("version %s; system folder %s, saves %s\n", BMDOS_VERSION, system_dir, save_dir);
 
 	last_second = speed_since = host_time();
@@ -1318,7 +1402,11 @@ void bmdos_main(void)
 		watch_usb_sticks();
 
 		show_frame();
+		/* The picture as the PC drew it, not its message. */
+		if (bmdos_do_captures())
+			restart_speed_count();
 
+		bmdos_disk_tick();
 		now = host_time();
 		if (now - last_second >= 1.0) {
 			last_second = now;

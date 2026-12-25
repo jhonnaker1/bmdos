@@ -37,8 +37,13 @@ enum {
 	USAGE_RCTRL = 0xe4, USAGE_RSHIFT = 0xe5, USAGE_RALT = 0xe6
 };
 
-/* The key BMDOS keeps for itself: F12 opens the menu. */
+/* The key BMDOS keeps for itself: F12 opens the menu; with Shift it saves a
+   screen capture. */
 #define KEY_MENU USAGE_F12
+
+/* The largest picture the core makes that is shown whole. */
+#define BMDOS_FB_W 1280
+#define BMDOS_FB_H 1024
 
 /* ---- platform.c ---------------------------------------------------------- */
 
@@ -86,6 +91,9 @@ int bmdos_pending_requests(void);
 /* Keeps the sound fed, files synced and requests answered while the menu
    is open. */
 void bmdos_idle(void);
+
+/* The updater's screen is shown (src/update/), or gone. */
+void bmdos_updating(int on);
 
 /* ---- menu.c -------------------------------------------------------------- */
 

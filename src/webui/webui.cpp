@@ -1,6 +1,30 @@
 //
 // webui.cpp
 //
+// BMC64 - A bare metal Commodore emulator for Raspberry Pi
+// Copyright (C) 2026 aminch <https://github.com/aminch>
+//
+// This program is free software: you can redistribute it and/or modify
+// it under the terms of the GNU General Public License as published by
+// the Free Software Foundation, either version 3 of the License, or
+// (at your option) any later version.
+//
+// This program is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+// GNU General Public License for more details.
+//
+// You should have received a copy of the GNU General Public License
+// along with this program.  If not, see <https://www.gnu.org/licenses/>.
+//
+// Modified for BMA800XL from BMC64's src/webui/webui.cpp: always built,
+// with the BMA800XL host name, version and power and reset requests;
+// BMC64's profiles are removed. Connections are kept open until a request
+// arrives on one, so a browser's spare connections neither hold up nor
+// lose requests.
+//
+// Modified for BMApple2, BMAtariST, BMNeXT and BMDOS.
+//
 // Minimal HTTP/1.1 server for the LAN web UI, from BMC64. Runs as two
 // Circle scheduler tasks: one accepts connections, the other answers the
 // requests on them, one at a time, in the order they arrive (BMA800XL:
@@ -14,7 +38,8 @@
 // POST /api/shutdown, POST /api/reset, GET /api/volumes, GET /api/fs/list, GET /api/fs/download,
 // POST /api/fs/upload, POST /api/fs/save, POST /api/fs/delete,
 // POST /api/fs/mkdir, POST /api/fs/rename, POST /api/fs/autostart,
-// POST /api/webui/disable.
+// POST /api/webui/disable; and those of webui_jobs.h (disks in the drives,
+// profiles, screen captures).
 //
 // When a PIN is configured, every request must carry HTTP Basic Auth
 // (Authorization: Basic base64(<user>:<pin>)); the username is ignored.
@@ -23,17 +48,6 @@
 // version and power and reset requests; BMC64's profiles are removed.
 // Changed for BMCoco and BMApple2, BMAtariST and BMNeXT, and for BMDOS: the PC and its files.
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
-//
-//     https://www.apache.org/licenses/LICENSE-2.0
-//
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
 
 #include "webui.h"
 
@@ -42,6 +56,7 @@
 #include "webui_assets.h"
 #include "webui_fs.h"
 #include "webui_http.h"
+#include "webui_jobs.h"
 #include "webui_machine.h"
 
 #include <circle/bcmpropertytags.h>
@@ -256,7 +271,7 @@ void HandleStatus(CSocket *socket) {
   ThrottledField(throttled, sizeof(throttled));
 
   // What this machine's web UI can do (webui_machine.h).
-  char caps[256];
+  char caps[640];
   if (WebUiMachineCapsJson(caps, sizeof(caps)) < 0) {
     SendText(socket, 500, "Internal Server Error", "status encode error\n");
     return;
@@ -265,7 +280,7 @@ void HandleStatus(CSocket *socket) {
   char machine[128];
   JsonText(WebUiMachineName(), machine, sizeof(machine));
 
-  char body[1024];
+  char body[1536];
   int length = snprintf(
       body, sizeof(body),
       "{\"hostname\":\"%s\",\"version\":\"%s\",\"git\":\"%s\",\"machine\":\"%s\","
@@ -641,6 +656,12 @@ boolean HandleConnection(CSocket *socket, const CIPAddress &client_ip,
                  (unsigned) strlen(ok));
     CLogger::Get()->Write(WEBUI_LOG, LogNotice,
                           "Hard reset requested via web UI");
+    return FALSE;
+  }
+
+  if ((is_get || is_post) &&
+      WebUiJobs(socket, is_post, target, query,
+                HasHeader(request, "x-bmdos-web:"))) {
     return FALSE;
   }
 

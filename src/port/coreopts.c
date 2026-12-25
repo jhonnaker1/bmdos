@@ -12,7 +12,8 @@
  * to add.
  *
  * The values are in bmdos.cfg on the SD card, as "dosbox_pure_cycles=max"
- * lines among BMDOS's own settings (host_option()); a setting not there
+ * lines among BMDOS's own settings, or in the running profile's
+ * (bmdos_setting(), profiles.c); a setting not there
  * has its default: BMDOS's own where it differs from DOSBox Pure's
  * (bmdos_option_bmdos_default()), else the core's.
  *
@@ -28,6 +29,7 @@
 
 #include "../host.h"
 #include "bmdos.h"
+#include "profiles.h"
 
 #define MAX_OPTIONS 160
 #define VALUE_SIZE 64
@@ -91,7 +93,7 @@ static int has_value(int i, const char *value)
 static void load_value(int i)
 {
 	const struct retro_core_option_v2_definition *d = &defs->definitions[i];
-	const char *v = host_option(d->key, NULL);
+	const char *v = bmdos_setting(d->key, NULL);
 	if (v == NULL || !has_value(i, v))
 		v = bmdos_option_bmdos_default(d->key);
 	if (v == NULL || !has_value(i, v))
@@ -194,8 +196,7 @@ int bmdos_option_set(const char *key, const char *value)
 		snprintf(values[i], VALUE_SIZE, "%s", value);
 		changed = TRUE;
 	}
-	host_option_set(key, value);
-	host_options_save();
+	bmdos_setting_save(key, value);
 	return 1;
 }
 

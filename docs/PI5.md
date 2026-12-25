@@ -17,7 +17,7 @@ BMDOS shows the picture through the Pi 5's HVS with its own display
 driver (`src/kms/pi5/`, from BMA800XL 1.3.0), and sets the display's mode
 itself, at 60 Hz, as on the Pi 4 (see `video_driver` in [PI4.md](PI4.md)). The Pi 5's firmware
 ignores `hdmi_mode` and picks the display's own preferred resolution, so the
-*Resolution* setting (Video menu, or `resolution` in `cmdline.txt`) chooses
+*Mode* setting (Video menu, or `resolution` in `cmdline.txt`) chooses
 it instead: *Auto* (the firmware's), 1920x1080 or 1280x720. `video_driver=firmware` uses the firmware's
 framebuffer instead, and it is the fall back if the driver can't take over.
 The CRT shader, and smooth scaling on the framebuffer, are drawn by the Pi 5's 3D GPU (V3D 7.1), with

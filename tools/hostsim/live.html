@@ -168,9 +168,16 @@ document.querySelectorAll("button[data-key]").forEach((b) => {
 // Clicking the screen captures the mouse (Esc lets it go): its movements
 // are the PC mouse's, sent at most once a frame.
 let mouseDx = 0, mouseDy = 0, mouseButtons = 0, mouseDirty = false;
-const locked = () => document.pointerLockElement === canvas;
+// Where the browser doesn't allow that (a page inside another one), the
+// mouse is the PC's while it is over the screen.
+let noLock = false;
+const locked = () => noLock || document.pointerLockElement === canvas;
 canvas.addEventListener("click", () => {
-  if (!locked()) canvas.requestPointerLock();
+  if (locked()) return;
+  try {
+    const p = canvas.requestPointerLock();
+    if (p && p.catch) p.catch((e) => { if (e.name === "SecurityError") noLock = true; });
+  } catch (e) { noLock = true; }
 });
 document.addEventListener("pointerlockchange", () => {
   if (!locked() && mouseButtons) { mouseButtons = 0; mouseDirty = true; }

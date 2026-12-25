@@ -1,22 +1,33 @@
 //
 // webui_machine.cpp
 //
+// BMC64 - A bare metal Commodore emulator for Raspberry Pi
+// Copyright (C) 2026 aminch <https://github.com/aminch>
+//
+// This program is free software: you can redistribute it and/or modify
+// it under the terms of the GNU General Public License as published by
+// the Free Software Foundation, either version 3 of the License, or
+// (at your option) any later version.
+//
+// This program is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+// GNU General Public License for more details.
+//
+// You should have received a copy of the GNU General Public License
+// along with this program.  If not, see <https://www.gnu.org/licenses/>.
+//
+// Modified for BMA800XL from BMC64's src/webui/webui_machine.cpp: the
+// Atari 800XL's name, settings file and the file types atari800 can start,
+// in place of BMC64's machines.
+//
+// Modified for BMApple2, BMAtariST, BMNeXT and BMDOS.
+//
 // Modified for BMA800XL: the Atari 800XL's name, settings file and the
 // file types atari800 can start, in place of BMC64's machines.
 // Changed for BMCoco, BMApple2, BMAtariST and BMNeXT, and for BMDOS: DOS
 // programs and disks.
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
-//
-//     https://www.apache.org/licenses/LICENSE-2.0
-//
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
 
 #include "webui.h"
 
@@ -28,6 +39,9 @@
 
 // The machine running (src/port/platform.c).
 extern "C" const char *bmdos_machine_text(void);
+// What goes in its drives (src/port/media.c).
+extern "C" const char *const bmdos_floppy_exts[];
+extern "C" const char *const bmdos_cd_exts[];
 
 namespace {
 
@@ -71,20 +85,31 @@ boolean WebUiMachineCanRun(const char *ext) {
   return FALSE;
 }
 
-int WebUiMachineCapsJson(char *out, unsigned size) {
-  char run[128];
+// The names of TYPES as a JSON list's contents.
+static boolean TypesJson(const char *const *types, char *out, unsigned size) {
   unsigned used = 0;
-  for (const char *const *type = kMachine.run_types; *type != 0; type++) {
-    int n = snprintf(run + used, sizeof(run) - used, "%s\"%s\"",
-                     used == 0 ? "" : ",", *type);
-    if (n < 0 || (unsigned) n >= sizeof(run) - used) return -1;
+  out[0] = '\0';
+  for (; *types != 0; types++) {
+    int n = snprintf(out + used, size - used, "%s\"%s\"",
+                     used == 0 ? "" : ",", *types);
+    if (n < 0 || (unsigned) n >= size - used) return FALSE;
     used += (unsigned) n;
   }
-  run[used] = '\0';
+  return TRUE;
+}
+
+int WebUiMachineCapsJson(char *out, unsigned size) {
+  char run[128], floppy[64], cd[64];
+  if (!TypesJson(kMachine.run_types, run, sizeof(run)) ||
+      !TypesJson(bmdos_floppy_exts, floppy, sizeof(floppy)) ||
+      !TypesJson(bmdos_cd_exts, cd, sizeof(cd))) {
+    return -1;
+  }
 
   int length = snprintf(out, size,
-                        "{\"settings\":\"%s\",\"run\":[%s]}",
-                        kMachine.settings, run);
+                        "{\"settings\":\"%s\",\"run\":[%s],"
+                        "\"disk\":{\"floppy\":[%s],\"cd\":[%s]}}",
+                        kMachine.settings, run, floppy, cd);
   if (length < 0 || (unsigned) length >= size) return -1;
   return length;
 }

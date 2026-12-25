@@ -1,5 +1,85 @@
 # Changelog
 
+## 0.2.0 – unreleased
+
+New, from BMTRS80, BMAmiga and BMA800XL:
+
+- **Disks** (F12): put floppy and CD images in drives A: and D: while the
+  PC runs, from the card or a USB stick, take them out, or change to another
+  disc of the same game. They stay in after a restart, until other content
+  is chosen. The web UI does it too (Dashboard, and a file's Actions)
+- **Profiles** (F12, and the web UI): more than one PC on the card, each with
+  its own game or program, disks, gamepads, mouse speed and DOSBox settings.
+  Changing profile reboots the Pi
+- **Screen captures**: Shift+F12, or the web UI's *Take Screen Capture*,
+  saves the PC's picture as a PNG in `screencaptures`; the web UI shows them
+- **The BMDOS Updater**: a release zip put on the card as
+  `bmdos-update.zip`, by hand or on the web UI's new Update page, is
+  installed at the next start, after asking; changed files are kept and the
+  old ones backed up (`docs/UPDATER.md`)
+- **Video, Mode** chooses the display's mode on the Pi 4 too: 720p or 1080p,
+  or composite on a Pi 4 B. It is in `video.txt`, which `config.txt`
+  includes; with an older `config.txt` the menu offers to move it there
+- **Network, Sync Time Now**, with the clock's time beside it
+- The web UI shows the right size for files over 4 GB (exFAT)
+- Writing to a floppy or hard disk image, such as installing something in
+  MS-DOS or Windows, no longer stops the PC for 2.5 ms for every 1 KB: what
+  is written in a row goes to the card together, a tenth of a second later at
+  most (after BMNeXT). The log's `disk images:` line says how much
+- Reading a hard disk or floppy image that can be written to is faster: what
+  comes next is read ahead, 4 KB at first and up to 32 KB while reads go on in
+  a row, not 1 KB at a time. As Windows 98 starts, the PC waits for the card
+  about a third as long (reckoned from a recording of its reads and the card's
+  times on a Pi 5)
+
+DOSBox Pure, to its main branch of 2026-12-18 (9f82967, three commits after
+0.1.1's):
+
+- A game with a small `.IMG` file that isn't a floppy image no longer
+  freezes or crashes DOSBox Pure (its own fix; not reproduced in the PC
+  simulator)
+- Disk images mounted with `IMGMOUNT` stay in its disc menu after a restart
+
+Fixed in DOSBox Pure's dynamic core, by a patch of BMDOS's:
+
+- Windows 98 no longer fails in some of its starts, with "illegal operation"
+  messages, a blue screen or a lockup: a page fault in the middle of some
+  instructions could make others run twice. In the PC simulator, with the
+  same recompiler, 6 of 44 starts ran into it before, and none of the same
+  44 after. The compatible core didn't have the problem
+
+Fixed, from BMAtariST, BMAmiga, BMTRS80 and Circle:
+
+- Frames that take a little longer than the display's refresh no longer
+  wait for a refresh too many, every other time: a game just under full
+  speed lost more of it than it had to. With frames of 12 to 27 ms, 99% of
+  the display's rate in the PC's test, from 84%
+- CD images and ZIPs are read from the card in bigger pieces, not 1 KB at a
+  time with DOSBox waiting for each
+- Folders on the card or a USB stick are looked through faster: what was
+  read is kept, up to 4 MB
+- Files in a folder on the card have their dates in DOS: they were all from
+  1980 or 1970
+- CD images with a file for each of 20 or more tracks: up to 128 files can
+  be open, from 20
+- HDMI sound keeps its place when the Pi is busy: a late refill could
+  overwrite the buffer being played
+- Circle's timer can no longer stop for over an hour after losing a tick
+- Unplugging a USB device while something is sent to it can't stop the
+  kernel, and a USB device BMDOS has no use for no longer gets in the way of
+  others plugged in after it
+
+Also:
+
+- The log has a `card:` line for every 10 seconds in which the card was
+  used: the reads and writes and the time they took
+- BMA800XL's and BMC64's licence notices are back in the files that come
+  from them
+- PC tests for how frames are paced, the card's cache and the updater
+- GitHub builds each board on a runner of its own, beside the tests
+
+Tested in the PC simulator and its tests only; not yet on a Pi.
+
 ## 0.1.1 – 2026-11-26
 
 - DOSBox Pure's automatic cycles hold steady (`src/patches/dosbox_pure_auto_cycles_patch.diff`):

@@ -21,6 +21,13 @@
  *   <frame> audio                  print audio statistics
  *   <frame> webui <reboot|coldstart>  a request from the web UI
  *   <frame> run <path>             the web UI starts a file
+ *   <frame> job <name> [a] [| b]   the web UI asks for something with an
+ *                                  answer (src/port/webjob.h): media,
+ *                                  profiles, insert, eject, switch, create,
+ *                                  rename, delete
+ *   <frame> job-result [timeout]   print its answer
+ *   <frame> capture                the web UI's Take Screen Capture
+ *   <frame> capture-result [timeout]  print its answer
  *   <frame> quit                   end the test
  *
  * BMDOS_SIM_CONNECT_FRAMES=N makes background work (the modem's
@@ -34,6 +41,9 @@
  *
  * BMDOS_SIM_POOL=N: N threads for the core pool (src/host.h), 2 by
  * default (0: none).
+ *
+ * BMDOS_DISPLAY=size, config or composite: how the display's mode is
+ * chosen (host_display_caps(): the Pi 5, the Pi 400, the Pi 4 B).
  *
  * With BMDOS_LIVE=PORT it runs in real time instead, with no script: the
  * screen, keyboard, gamepads and sound are in a web page at
@@ -56,6 +66,8 @@
 #include <arpa/inet.h>
 
 #include "../../src/host.h"
+#include "../../src/port/screen_capture.h"
+#include "../../src/port/webjob.h"
 #include "live.h"
 
 /* From src/port/platform.c, called by the web UI on the Pi. */
@@ -99,6 +111,23 @@ int host_option_set(const char *name, const char *value)
 	}
 	snprintf(set_value[i], sizeof(set_value[0]), "%s", value);
 	return 1;
+}
+
+static void load_settings(void)
+{
+	char line[600], *eq;
+	FILE *f = fopen("bmdos.cfg", "r");
+	if (f == NULL)
+		return;
+	while (fgets(line, sizeof line, f) != NULL) {
+		line[strcspn(line, "\r\n")] = '\0';
+		eq = strchr(line, '=');
+		if (line[0] == '#' || eq == NULL)
+			continue;
+		*eq = '\0';
+		host_option_set(line, eq + 1);
+	}
+	fclose(f);
 }
 
 int host_options_save(void)
@@ -732,6 +761,37 @@ static void run_script(void)
 				bmdos_request_power(0);
 			else if (strstr(line + n, "coldstart"))
 				bmdos_request_coldstart();
+		} else if (strcmp(cmd, "job") == 0) {
+			/* job NAME [A] [| B]: a web UI request, and its answer later */
+			static const char *const names[] = {
+				"media", "profiles", "insert", "eject", "switch", "create", "rename",
+				"delete"
+			};
+			enum { NAMES = sizeof names / sizeof names[0] };
+			char job_name[16] = "", a[600] = "", b[600] = "";
+			int j;
+			sscanf(line + n, " %15s %599[^|\n]|%599[^\n]", job_name, a, b);
+			while (a[0] && a[strlen(a) - 1] == ' ')
+				a[strlen(a) - 1] = '\0';
+			for (j = 0; j < NAMES && strcmp(names[j], job_name) != 0; j++)
+				;
+			fprintf(stderr, "[sim] job %s: %s\n", job_name,
+			        j < NAMES && bmdos_job_request(j, a, b + strspn(b, " ")) ? "queued" : "busy");
+		} else if (strcmp(cmd, "job-result") == 0) {
+			const char *text = "";
+			int status = bmdos_job_result(&text, strstr(line + n, "timeout") != NULL);
+			fprintf(stderr, "[sim] job result: %d %s\n", status, text);
+			if (status > 0 && status != 504)
+				bmdos_job_release();
+		} else if (strcmp(cmd, "capture") == 0) {
+			/* The web UI's Take Screen Capture, and its answer later. */
+			fprintf(stderr, "[sim] capture: %s\n",
+			        bmdos_request_screen_capture() ? "queued" : "busy");
+		} else if (strcmp(cmd, "capture-result") == 0) {
+			static const char *const results[] = {"pending", "saved", "failed", "timed out"};
+			char name[BMDOS_CAPTURE_FILENAME_MAX] = "";
+			int r = bmdos_screen_capture_result(name, strstr(line + n, "timeout") != NULL);
+			fprintf(stderr, "[sim] capture result: %s %s\n", results[r], name);
 		} else if (strcmp(cmd, "audio") == 0) {
 			fprintf(stderr, "[sim] frame %ld: audio written %ld frames in %ld writes, "
 			        "queue before write min %.0f, after write max %.0f, underruns %ld, "
@@ -1005,6 +1065,34 @@ int host_wifi_scan(struct host_wifi_ap *aps, int max)
 	return i;
 }
 
+/* The network clock, from BMA800XL's simulator: with BMDOS_IP, the first
+   attempt has failed; Sync Time Now takes a second and sets 21:42. */
+static double clock_requested = -1, clock_set = -1;
+
+enum host_clock_state host_clock_status(int *minute, unsigned *retry)
+{
+	double t = host_time();
+	*minute = -1;
+	*retry = 0;
+	if (getenv("BMDOS_IP") == NULL)
+		return HOST_CLOCK_OFF;
+	if (clock_requested >= 0 && t >= clock_requested + 1 && clock_set < 0)
+		clock_set = clock_requested + 1;
+	if (clock_set >= 0)
+		*minute = (21 * 60 + 42 + (unsigned) (t - clock_set) / 60) % 1440;
+	if (clock_requested < 0)
+		*retry = 300;
+	else if (t < clock_requested + 1)
+		return HOST_CLOCK_SYNCING;
+	return HOST_CLOCK_IDLE;
+}
+
+void host_clock_sync(void)
+{
+	clock_requested = host_time();
+	fprintf(stderr, "[sim] clock sync asked for\n");
+}
+
 const char *host_model_name(void)
 {
 	return "Host simulator";
@@ -1022,9 +1110,14 @@ int host_display_match_rate(double fps)
 	return 0;
 }
 
-int host_display_resolution_choice(void)
+int host_display_caps(void)
 {
-	return 0;
+	const char *d = getenv("BMDOS_DISPLAY");
+	if (d == NULL)
+		return 0;
+	return strcmp(d, "size") == 0 ? HOST_DISPLAY_SIZE
+	       : strcmp(d, "composite") == 0 ? HOST_DISPLAY_CONFIG | HOST_DISPLAY_COMPOSITE
+	                                     : HOST_DISPLAY_CONFIG;
 }
 
 void host_log(const char *message)
@@ -1068,9 +1161,35 @@ const uint16_t *sim_screen(int *w, int *h, int *pitch)
 {
 	*w = view_w;
 	*h = view_h;
+	if (depth == 32) {
+		/* The page takes RGB565. */
+		static uint16_t *copy;
+		static size_t copy_size;
+		size_t need = (size_t) view_w * view_h;
+		int x, y;
+		if (fb32 == NULL || need == 0)
+			return NULL;
+		if (need > copy_size) {
+			free(copy);
+			copy = malloc(need * sizeof *copy);
+			copy_size = copy ? need : 0;
+			if (copy == NULL)
+				return NULL;
+		}
+		for (y = 0; y < view_h; y++)
+			for (x = 0; x < view_w; x++) {
+				uint32_t p = fb32[(size_t) (view_y + y) * fb_w + view_x + x];
+				copy[(size_t) y * view_w + x] = (uint16_t) (((p >> 8) & 0xf800)
+				                                | ((p >> 5) & 0x07e0) | ((p >> 3) & 0x001f));
+			}
+		*pitch = view_w;
+		return copy;
+	}
 	*pitch = fb_pitch;
 	return fb ? fb + view_y * fb_pitch + view_x : NULL;
 }
+
+extern void update_boot_check(void);   /* src/update/update.h */
 
 int main(void)
 {
@@ -1089,6 +1208,8 @@ int main(void)
 	r = getenv("BMDOS_REFRESH_LATER");
 	if (r)
 		refresh_later = atof(r);
+	load_settings();
+	update_boot_check();
 	bmdos_main();
 	return 0;
 }

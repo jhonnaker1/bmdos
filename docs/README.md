@@ -5,7 +5,8 @@
 | Document | What it covers |
 |---|---|
 | [INSTALLATION.md](INSTALLATION.md) | What you need, preparing the SD card, first start |
-| [USER_GUIDE.md](USER_GUIDE.md) | Games and programs, the menu, keyboard, mouse and gamepads, the display and sound, networking and the web UI, USB sticks, all `cmdline.txt` options, logging, troubleshooting |
+| [USER_GUIDE.md](USER_GUIDE.md) | Games and programs, disks, profiles, screen captures, the menu, keyboard, mouse and gamepads, the display and sound, networking and the web UI, USB sticks, all `cmdline.txt` options, logging, troubleshooting |
+| [UPDATER.md](UPDATER.md) | Installing a new version from the card or the web UI |
 | [SYSTEM.txt](SYSTEM.txt) | DOSBox Pure's system folder (dos/system): operating system images, MIDI |
 | [PI4.md](PI4.md) | The Raspberry Pi 4 B and Pi 400 |
 | [PI5.md](PI5.md) | The Raspberry Pi 5, Pi 500 and Pi 500+ |

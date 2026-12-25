@@ -1,0 +1,1435 @@
+--- a/include/paging.h
++++ b/include/paging.h
+@@ -396,6 +396,12 @@
+ 
+ extern bool paging_prevent_exception_jump;
+ 
++//BMDOS: set while the dynamic core has the normal core run one instruction: a page fault in it is thrown (see PAGING_PageFault)
++struct PagingThrowState { bool active; Bit16u cs, ss; Bitu cpl; };
++extern PagingThrowState paging_throw;
++//BMDOS: true if code can be fetched from the page of this address without a page fault (changes nothing)
++bool PAGING_CodePageReady(PhysPt lin_addr);
++
+ #if 1 // use C++ exceptions
+ #include <exception>
+ struct GuestPageFaultException : std::exception {
+--- a/src/cpu/core_dynrec/decoder.h
++++ b/src/cpu/core_dynrec/decoder.h
+@@ -62,6 +62,8 @@
+ 
+ 	decode.cycles=0;
+ 	while (max_opcodes--) {
++		//BMDOS: end the block here if the instruction may run into a page that isn't there (see CPU_Core_Dynrec_Run)
++		if (GCC_UNLIKELY(decode.page.index>4096-16) && decode.code!=start && !PAGING_CodePageReady((decode.page.first+1)<<12)) break;
+ 		// Init prefixes
+ 		decode.big_addr=cpu.code.big;
+ 		decode.big_op=cpu.code.big;
+@@ -274,10 +276,12 @@
+ 			break;
+ 
+ 		case 0x60:
++			dyn_check_stack(CHECK_PUSH,decode.big_op?32:16);
+ 			if (decode.big_op) gen_call_function_raw((void *)&dynrec_pusha_dword);
+ 			else gen_call_function_raw((void *)&dynrec_pusha_word);
+ 			break;
+ 		case 0x61:
++			dyn_check_stack(CHECK_POP,decode.big_op?32:16);
+ 			if (decode.big_op) gen_call_function_raw((void *)&dynrec_popa_dword);
+ 			else gen_call_function_raw((void *)&dynrec_popa_word);
+ 			break;
+@@ -365,10 +369,12 @@
+ 
+ 		case 0x9c:	// pushf
+ 			AcquireFlags(FMASK_TEST);
++			dyn_check_stack(CHECK_PUSHF,decode.big_op?4:2);
+ 			gen_call_function_I((void *)&CPU_PUSHF,decode.big_op);
+ 			dyn_check_exception(FC_RETOP);
+ 			break;
+ 		case 0x9d:	// popf
++			dyn_check_stack(CHECK_POPF,decode.big_op?4:2);
+ 			gen_call_function_I((void *)&CPU_POPF,decode.big_op);
+ 			dyn_check_exception(FC_RETOP);
+ 			dyn_check_trapflag();
+--- a/src/cpu/core_dynrec/decoder_opcodes.h
++++ b/src/cpu/core_dynrec/decoder_opcodes.h
+@@ -399,46 +399,80 @@
+ }
+ 
+ 
++//BMDOS: push or pop a value (FC_OP1 / FC_RETOP). With paging, a page fault leaves the block at this instruction.
++//       Without paging the code is as it was.
++static void dyn_call_push(bool dword) {
++	if (paging.enabled) {
++		gen_call_function_raw(dword ? (void*)&dynrec_push_dword_checked : (void*)&dynrec_push_word_checked);
++		dyn_check_exception(FC_RETOP);
++	} else gen_call_function_raw(dword ? (void*)&dynrec_push_dword : (void*)&dynrec_push_word);
++}
++
++static void dyn_call_pop(bool dword) {
++	if (paging.enabled) {
++		gen_call_function_raw(dword ? (void*)&dynrec_pop_dword_checked : (void*)&dynrec_pop_word_checked);
++		dyn_check_exception(FC_RETOP);
++		gen_mov_word_to_reg(FC_RETOP,&core_dynrec.readdata,dword);
++	} else gen_call_function_raw(dword ? (void*)&dynrec_pop_dword : (void*)&dynrec_pop_word);
++}
++
++// the same for instructions whose functions can't stop at a page fault: raise it before they are called
++static void dyn_check_stack(CheckStackType type,Bitu size) {
++	if (!paging.enabled) return;
++	gen_call_function_II((void*)&dynrec_check_stack,type,size);
++	dyn_check_exception(FC_RETOP);
++}
++
++// calculate the effective address of an operand of 'size' bytes and raise a page fault that using it would cause
++static void dyn_fill_ea_checked(Bitu size,bool write) {
++	dyn_fill_ea(FC_ADDR);
++	if (!paging.enabled) return;
++	gen_protect_reg(FC_ADDR);
++	gen_mov_dword_to_reg_imm(FC_OP2,(Bit32u)size);
++	gen_mov_regs(FC_OP1,FC_ADDR);
++	gen_call_function_raw(write ? (void*)&dynrec_check_write : (void*)&dynrec_check_read);
++	dyn_check_exception(FC_RETOP);
++	gen_restore_reg(FC_ADDR);
++}
++
+ static void dyn_push_seg(Bit8u seg) {
+ 	MOV_SEG_VAL_TO_HOST_REG(FC_OP1,seg);
+ 	if (decode.big_op) {
+ 		gen_extend_word(false,FC_OP1);
+-		gen_call_function_raw((void*)&dynrec_push_dword);
++		dyn_call_push(true);
+ 	} else {
+-		gen_call_function_raw((void*)&dynrec_push_word);
++		dyn_call_push(false);
+ 	}
+ }
+ 
+ static void dyn_pop_seg(Bit8u seg) {
++	dyn_check_stack(CHECK_POP,2);
+ 	gen_call_function_II((void *)&CPU_PopSeg,seg,decode.big_op);
+ 	dyn_check_exception(FC_RETOP);
+ }
+ 
+ static void dyn_push_reg(Bit8u reg) {
+ 	MOV_REG_WORD_TO_HOST_REG(FC_OP1,reg,decode.big_op);
+-	if (decode.big_op) gen_call_function_raw((void*)&dynrec_push_dword);
+-	else gen_call_function_raw((void*)&dynrec_push_word);
++	dyn_call_push(decode.big_op);
+ }
+ 
+ static void dyn_pop_reg(Bit8u reg) {
+-	if (decode.big_op) gen_call_function_raw((void*)&dynrec_pop_dword);
+-	else gen_call_function_raw((void*)&dynrec_pop_word);
++	dyn_call_pop(decode.big_op);
+ 	MOV_REG_WORD_FROM_HOST_REG(FC_RETOP,reg,decode.big_op);
+ }
+ 
+ static void dyn_push_byte_imm(Bit8s imm) {
+ 	gen_mov_dword_to_reg_imm(FC_OP1,(Bit32u)imm);
+-	if (decode.big_op) gen_call_function_raw((void*)&dynrec_push_dword);
+-	else gen_call_function_raw((void*)&dynrec_push_word);
++	dyn_call_push(decode.big_op);
+ }
+ 
+ static void dyn_push_word_imm(Bitu imm) {
+ 	if (decode.big_op) {
+ 		gen_mov_dword_to_reg_imm(FC_OP1,imm);
+-		gen_call_function_raw((void*)&dynrec_push_dword);
++		dyn_call_push(true);
+ 	} else {
+ 		gen_mov_word_to_reg_imm(FC_OP1,(Bit16u)imm);
+-		gen_call_function_raw((void*)&dynrec_push_word);
++		dyn_call_push(false);
+ 	}
+ }
+ 
+@@ -448,8 +482,7 @@
+ 		// save original ESP
+ 		MOV_REG_WORD32_TO_HOST_REG(FC_OP2,DRC_REG_ESP);
+ 		gen_protect_reg(FC_OP2);
+-		if (decode.big_op) gen_call_function_raw((void*)&dynrec_pop_dword);
+-		else gen_call_function_raw((void*)&dynrec_pop_word);
++		dyn_call_pop(decode.big_op);
+ 		dyn_fill_ea(FC_ADDR);
+ 		gen_mov_regs(FC_OP2,FC_RETOP);
+ 		gen_mov_regs(FC_OP1,FC_ADDR);
+@@ -463,8 +496,7 @@
+ 		dyn_check_exception(FC_RETOP);
+ 		gen_fill_branch(no_fault);
+ 	} else {
+-		if (decode.big_op) gen_call_function_raw((void*)&dynrec_pop_dword);
+-		else gen_call_function_raw((void*)&dynrec_pop_word);
++		dyn_call_pop(decode.big_op);
+ 		MOV_REG_WORD_FROM_HOST_REG(FC_RETOP,decode.modrm.rm,decode.big_op);
+ 	}
+ }
+@@ -852,8 +884,7 @@
+ 		gen_protect_addr_reg();
+ 		gen_mov_word_to_reg(FC_OP1,decode.big_op?(void*)(&reg_eip):(void*)(&reg_ip),decode.big_op);
+ 		gen_add_imm(FC_OP1,(Bit32u)(decode.code-decode.code_start));
+-		if (decode.big_op) gen_call_function_raw((void*)&dynrec_push_dword);
+-		else gen_call_function_raw((void*)&dynrec_push_word);
++		dyn_call_push(decode.big_op);
+ 
+ 		gen_restore_addr_reg();
+ 		gen_mov_word_from_reg(FC_ADDR,decode.big_op?(void*)(&reg_eip):(void*)(&reg_ip),decode.big_op);
+@@ -876,8 +907,7 @@
+ 			decode.big_op,FC_OP2,FC_ADDR,FC_RETOP);
+ 		return 1;
+ 	case 0x6:		// PUSH Ev
+-		if (decode.big_op) gen_call_function_raw((void*)&dynrec_push_dword);
+-		else gen_call_function_raw((void*)&dynrec_push_word);
++		dyn_call_push(decode.big_op);
+ 		break;
+ 	default:
+ //		IllegalOptionDynrec("dyn_grp4_ev");
+@@ -1184,9 +1214,9 @@
+ static void dyn_ret_near(Bitu bytes) {
+ 	dyn_reduce_cycles();
+ 
+-	if (decode.big_op) gen_call_function_raw((void*)&dynrec_pop_dword);
++	if (decode.big_op) dyn_call_pop(true);
+ 	else {
+-		gen_call_function_raw((void*)&dynrec_pop_word);
++		dyn_call_pop(false);
+ 		gen_extend_word(false,FC_RETOP);
+ 	}
+ 	gen_mov_word_from_reg(FC_RETOP,decode.big_op?(void*)(&reg_eip):(void*)(&reg_ip),decode.big_op);
+@@ -1201,8 +1231,7 @@
+ 	if (decode.big_op) imm=(Bit32s)decode_fetchd();
+ 	else imm=(Bit16s)decode_fetchw();
+ 	dyn_set_eip_end(FC_OP1);
+-	if (decode.big_op) gen_call_function_raw((void*)&dynrec_push_dword);
+-	else gen_call_function_raw((void*)&dynrec_push_word);
++	dyn_call_push(decode.big_op);
+ 
+ 	dyn_set_eip_end(FC_OP1,imm);
+ 	gen_mov_word_from_reg(FC_OP1,decode.big_op?(void*)(&reg_eip):(void*)(&reg_ip),decode.big_op);
+@@ -1214,6 +1243,7 @@
+ 
+ static void dyn_ret_far(Bitu bytes) {
+ 	dyn_reduce_cycles();
++	dyn_check_stack(CHECK_POP,decode.big_op?8:4);
+ 	dyn_set_eip_last_end(FC_RETOP);
+ 	gen_call_function_IIR((void*)&CPU_RET,decode.big_op,bytes,FC_RETOP);
+ 	dyn_return(BR_Normal);
+@@ -1244,6 +1274,7 @@
+ 
+ static void dyn_iret(void) {
+ 	dyn_reduce_cycles();
++	dyn_check_stack(CHECK_IRET,decode.big_op?12:6);
+ 	dyn_set_eip_last_end(FC_RETOP);
+ 	gen_call_function_IR((void*)&CPU_IRET,decode.big_op,FC_RETOP);
+ 	dyn_return(BR_Iret);
+@@ -1377,6 +1408,8 @@
+ static void dyn_enter(void) {
+ 	Bitu bytes=decode_fetchw();
+ 	Bitu level=decode_fetchb();
++	level&=0x1f;
++	dyn_check_stack(CHECK_PUSH,(level?level+1:1)*(decode.big_op?4:2));
+ 	gen_call_function_III((void *)&CPU_ENTER,decode.big_op,bytes,level);
+ }
+ 
+@@ -1393,6 +1426,7 @@
+ }
+ 
+ static void dyn_leave(void) {
++	dyn_check_stack(CHECK_LEAVE,decode.big_op?4:2);
+ 	if (decode.big_op) gen_call_function_raw((void *)dynrec_leave_dword);
+ 	else gen_call_function_raw((void *)dynrec_leave_word);
+ }
+--- a/src/cpu/core_dynrec/dyn_fpu.h
++++ b/src/cpu/core_dynrec/dyn_fpu.h
+@@ -136,7 +136,7 @@
+ 			break;
+ 		}
+ 	} else { 
+-		dyn_fill_ea(FC_ADDR);
++		dyn_fill_ea_checked(4,false);
+ 		gen_call_function_R((void*)&FPU_FLD_F32_EA,FC_ADDR); 
+ 		gen_mov_word_to_reg(FC_OP1,(void*)(&TOP),true);
+ 		dyn_eatree();
+@@ -292,8 +292,10 @@
+ 	} else {
+ 		switch(decode.modrm.reg){
+ 		case 0x00: /* FLD float*/
++			dyn_fill_ea_checked(4,false);
++			gen_protect_reg(FC_ADDR);
+ 			gen_call_function_raw((void*)&FPU_PREP_PUSH);
+-			dyn_fill_ea(FC_OP1);
++			gen_restore_reg(FC_ADDR,FC_OP1);
+ 			gen_mov_word_to_reg(FC_OP2,(void*)(&TOP),true);
+ 			gen_call_function_RR((void*)&FPU_FLD_F32,FC_OP1,FC_OP2);
+ 			break;
+@@ -301,28 +303,28 @@
+ 			LOG(LOG_FPU,LOG_WARN)("ESC EA 1:Unhandled group %d subfunction %d",decode.modrm.reg,decode.modrm.rm);
+ 			break;
+ 		case 0x02: /* FST float*/
+-			dyn_fill_ea(FC_ADDR);
++			dyn_fill_ea_checked(4,true);
+ 			gen_call_function_R((void*)&FPU_FST_F32,FC_ADDR);
+ 			break;
+ 		case 0x03: /* FSTP float*/
+-			dyn_fill_ea(FC_ADDR);
++			dyn_fill_ea_checked(4,true);
+ 			gen_call_function_R((void*)&FPU_FST_F32,FC_ADDR);
+ 			gen_call_function_raw((void*)&FPU_FPOP);
+ 			break;
+ 		case 0x04: /* FLDENV */
+-			dyn_fill_ea(FC_ADDR);
++			dyn_fill_ea_checked((cpu.code.big?28:14),false);
+ 			gen_call_function_R((void*)&FPU_FLDENV,FC_ADDR);
+ 			break;
+ 		case 0x05: /* FLDCW */
+-			dyn_fill_ea(FC_ADDR);
++			dyn_fill_ea_checked(2,false);
+ 			gen_call_function_R((void *)&FPU_FLDCW,FC_ADDR);
+ 			break;
+ 		case 0x06: /* FSTENV */
+-			dyn_fill_ea(FC_ADDR);
++			dyn_fill_ea_checked((cpu.code.big?28:14),true);
+ 			gen_call_function_R((void *)&FPU_FSTENV,FC_ADDR);
+ 			break;
+ 		case 0x07:  /* FNSTCW*/
+-			dyn_fill_ea(FC_ADDR);
++			dyn_fill_ea_checked(2,true);
+ 			gen_call_function_R((void *)&FPU_FNSTCW,FC_ADDR);
+ 			break;
+ 		default:
+@@ -358,7 +360,7 @@
+ 			break;
+ 		}
+ 	} else {
+-		dyn_fill_ea(FC_ADDR);
++		dyn_fill_ea_checked(4,false);
+ 		gen_call_function_R((void*)&FPU_FLD_I32_EA,FC_ADDR); 
+ 		gen_mov_word_to_reg(FC_OP1,(void*)(&TOP),true);
+ 		dyn_eatree();
+@@ -397,8 +399,10 @@
+ 	} else {
+ 		switch(decode.modrm.reg){
+ 		case 0x00:	/* FILD */
++			dyn_fill_ea_checked(4,false);
++			gen_protect_reg(FC_ADDR);
+ 			gen_call_function_raw((void*)&FPU_PREP_PUSH);
+-			dyn_fill_ea(FC_OP1); 
++			gen_restore_reg(FC_ADDR,FC_OP1);
+ 			gen_mov_word_to_reg(FC_OP2,(void*)(&TOP),true);
+ 			gen_call_function_RR((void*)&FPU_FLD_I32,FC_OP1,FC_OP2);
+ 			break;
+@@ -406,21 +410,23 @@
+ 			LOG(LOG_FPU,LOG_WARN)("ESC 3 EA:Unhandled group %d subfunction %d",decode.modrm.reg,decode.modrm.rm);
+ 			break;
+ 		case 0x02:	/* FIST */
+-			dyn_fill_ea(FC_ADDR); 
++			dyn_fill_ea_checked(4,true);
+ 			gen_call_function_R((void*)&FPU_FST_I32,FC_ADDR);
+ 			break;
+ 		case 0x03:	/* FISTP */
+-			dyn_fill_ea(FC_ADDR); 
++			dyn_fill_ea_checked(4,true);
+ 			gen_call_function_R((void*)&FPU_FST_I32,FC_ADDR);
+ 			gen_call_function_raw((void*)&FPU_FPOP);
+ 			break;
+ 		case 0x05:	/* FLD 80 Bits Real */
++			dyn_fill_ea_checked(10,false);
++			gen_protect_reg(FC_ADDR);
+ 			gen_call_function_raw((void*)&FPU_PREP_PUSH);
+-			dyn_fill_ea(FC_ADDR); 
++			gen_restore_reg(FC_ADDR);
+ 			gen_call_function_R((void*)&FPU_FLD_F80,FC_ADDR);
+ 			break;
+ 		case 0x07:	/* FSTP 80 Bits Real */
+-			dyn_fill_ea(FC_ADDR); 
++			dyn_fill_ea_checked(10,true);
+ 			gen_call_function_R((void*)&FPU_FST_F80,FC_ADDR);
+ 			gen_call_function_raw((void*)&FPU_FPOP);
+ 			break;
+@@ -472,7 +478,7 @@
+ 			break;
+ 		}
+ 	} else { 
+-		dyn_fill_ea(FC_ADDR);
++		dyn_fill_ea_checked(8,false);
+ 		gen_call_function_R((void*)&FPU_FLD_F64_EA,FC_ADDR); 
+ 		gen_mov_word_to_reg(FC_OP1,(void*)(&TOP),true);
+ 		dyn_eatree();
+@@ -512,8 +518,10 @@
+ 	} else {
+ 		switch(decode.modrm.reg){
+ 		case 0x00:  /* FLD double real*/
++			dyn_fill_ea_checked(8,false);
++			gen_protect_reg(FC_ADDR);
+ 			gen_call_function_raw((void*)&FPU_PREP_PUSH);
+-			dyn_fill_ea(FC_OP1); 
++			gen_restore_reg(FC_ADDR,FC_OP1);
+ 			gen_mov_word_to_reg(FC_OP2,(void*)(&TOP),true);
+ 			gen_call_function_RR((void*)&FPU_FLD_F64,FC_OP1,FC_OP2);
+ 			break;
+@@ -521,26 +529,28 @@
+ 			LOG(LOG_FPU,LOG_WARN)("ESC 5 EA:Unhandled group %d subfunction %d",decode.modrm.reg,decode.modrm.rm);
+ 			break;
+ 		case 0x02:   /* FST double real*/
+-			dyn_fill_ea(FC_ADDR); 
++			dyn_fill_ea_checked(8,true);
+ 			gen_call_function_R((void*)&FPU_FST_F64,FC_ADDR);
+ 			break;
+ 		case 0x03:	/* FSTP double real*/
+-			dyn_fill_ea(FC_ADDR); 
++			dyn_fill_ea_checked(8,true);
+ 			gen_call_function_R((void*)&FPU_FST_F64,FC_ADDR);
+ 			gen_call_function_raw((void*)&FPU_FPOP);
+ 			break;
+ 		case 0x04:	/* FRSTOR */
+-			dyn_fill_ea(FC_ADDR); 
++			dyn_fill_ea_checked((cpu.code.big?108:94),false);
+ 			gen_call_function_R((void*)&FPU_FRSTOR,FC_ADDR);
+ 			break;
+ 		case 0x06:	/* FSAVE */
+-			dyn_fill_ea(FC_ADDR); 
++			dyn_fill_ea_checked((cpu.code.big?108:94),true);
+ 			gen_call_function_R((void*)&FPU_FSAVE,FC_ADDR);
+ 			break;
+ 		case 0x07:   /*FNSTSW */
++			dyn_fill_ea_checked(2,true);
++			gen_protect_reg(FC_ADDR);
+ 			gen_mov_word_to_reg(FC_OP1,(void*)(&TOP),true);
+ 			gen_call_function_R((void*)&FPU_SET_TOP,FC_OP1);
+-			dyn_fill_ea(FC_OP1); 
++			gen_restore_reg(FC_ADDR,FC_OP1);
+ 			gen_mov_word_to_reg(FC_OP2,(void*)(&fpu.sw),false);
+ 			gen_call_function_RR((void*)&mem_writew,FC_OP1,FC_OP2);
+ 			break;
+@@ -600,7 +610,7 @@
+ 		}
+ 		gen_call_function_raw((void*)&FPU_FPOP);		
+ 	} else {
+-		dyn_fill_ea(FC_ADDR);
++		dyn_fill_ea_checked(2,false);
+ 		gen_call_function_R((void*)&FPU_FLD_I16_EA,FC_ADDR); 
+ 		gen_mov_word_to_reg(FC_OP1,(void*)(&TOP),true);
+ 		dyn_eatree();
+@@ -647,8 +657,10 @@
+ 	} else {
+ 		switch(decode.modrm.reg){
+ 		case 0x00:  /* FILD Bit16s */
++			dyn_fill_ea_checked(2,false);
++			gen_protect_reg(FC_ADDR);
+ 			gen_call_function_raw((void*)&FPU_PREP_PUSH);
+-			dyn_fill_ea(FC_OP1); 
++			gen_restore_reg(FC_ADDR,FC_OP1);
+ 			gen_mov_word_to_reg(FC_OP2,(void*)(&TOP),true);
+ 			gen_call_function_RR((void*)&FPU_FLD_I16,FC_OP1,FC_OP2);
+ 			break;
+@@ -656,33 +668,37 @@
+ 			LOG(LOG_FPU,LOG_WARN)("ESC 7 EA:Unhandled group %d subfunction %d",decode.modrm.reg,decode.modrm.rm);
+ 			break;
+ 		case 0x02:   /* FIST Bit16s */
+-			dyn_fill_ea(FC_ADDR); 
++			dyn_fill_ea_checked(2,true);
+ 			gen_call_function_R((void*)&FPU_FST_I16,FC_ADDR);
+ 			break;
+ 		case 0x03:	/* FISTP Bit16s */
+-			dyn_fill_ea(FC_ADDR); 
++			dyn_fill_ea_checked(2,true);
+ 			gen_call_function_R((void*)&FPU_FST_I16,FC_ADDR);
+ 			gen_call_function_raw((void*)&FPU_FPOP);
+ 			break;
+ 		case 0x04:   /* FBLD packed BCD */
++			dyn_fill_ea_checked(10,false);
++			gen_protect_reg(FC_ADDR);
+ 			gen_call_function_raw((void*)&FPU_PREP_PUSH);
+-			dyn_fill_ea(FC_OP1);
++			gen_restore_reg(FC_ADDR,FC_OP1);
+ 			gen_mov_word_to_reg(FC_OP2,(void*)(&TOP),true);
+ 			gen_call_function_RR((void*)&FPU_FBLD,FC_OP1,FC_OP2);
+ 			break;
+ 		case 0x05:  /* FILD Bit64s */
++			dyn_fill_ea_checked(8,false);
++			gen_protect_reg(FC_ADDR);
+ 			gen_call_function_raw((void*)&FPU_PREP_PUSH);
+-			dyn_fill_ea(FC_OP1);
++			gen_restore_reg(FC_ADDR,FC_OP1);
+ 			gen_mov_word_to_reg(FC_OP2,(void*)(&TOP),true);
+ 			gen_call_function_RR((void*)&FPU_FLD_I64,FC_OP1,FC_OP2);
+ 			break;
+ 		case 0x06:	/* FBSTP packed BCD */
+-			dyn_fill_ea(FC_ADDR); 
++			dyn_fill_ea_checked(10,true);
+ 			gen_call_function_R((void*)&FPU_FBST,FC_ADDR);
+ 			gen_call_function_raw((void*)&FPU_FPOP);
+ 			break;
+ 		case 0x07:  /* FISTP Bit64s */
+-			dyn_fill_ea(FC_ADDR); 
++			dyn_fill_ea_checked(8,true);
+ 			gen_call_function_R((void*)&FPU_FST_I64,FC_ADDR);
+ 			gen_call_function_raw((void*)&FPU_FPOP);
+ 			break;
+--- a/src/cpu/core_dynrec/dyn_mmx.h
++++ b/src/cpu/core_dynrec/dyn_mmx.h
+@@ -46,7 +46,7 @@
+ 	dyn_get_modrm();
+ 
+ 	if (decode.modrm.mod < 3) {
+-		dyn_fill_ea(FC_ADDR);
++		dyn_fill_ea_checked(4,false);
+ 		gen_call_function_IR((void*)mmx_movd_pqed, decode.modrm.val, FC_ADDR);
+ 	} else {
+ 		gen_call_function_I((void*)mmx_movd_pqed, decode.modrm.val);
+@@ -70,7 +70,7 @@
+ 	dyn_get_modrm();
+ 
+ 	if (decode.modrm.mod < 3) {
+-		dyn_fill_ea(FC_ADDR);
++		dyn_fill_ea_checked(4,true);
+ 		gen_call_function_IR((void*)mmx_movd_edpq, decode.modrm.val, FC_ADDR);
+ 	} else {
+ 		gen_call_function_I((void*)mmx_movd_edpq, decode.modrm.val);
+@@ -94,7 +94,7 @@
+ 	dyn_get_modrm();
+ 
+ 	if (decode.modrm.mod < 3) {
+-		dyn_fill_ea(FC_ADDR);
++		dyn_fill_ea_checked(8,false);
+ 		gen_call_function_IR((void*)mmx_movq_pqqq, decode.modrm.val, FC_ADDR);
+ 	} else {
+ 		gen_call_function_I((void*)mmx_movq_pqqq, decode.modrm.val);
+@@ -118,7 +118,7 @@
+ 	dyn_get_modrm();
+ 
+ 	if (decode.modrm.mod < 3) {
+-		dyn_fill_ea(FC_ADDR);
++		dyn_fill_ea_checked(8,true);
+ 		gen_call_function_IR((void*)mmx_movq_qqpq, decode.modrm.val, FC_ADDR);
+ 	} else {
+ 		gen_call_function_I((void*)mmx_movq_qqpq, decode.modrm.val);
+@@ -146,7 +146,7 @@
+ 	dyn_get_modrm();
+ 
+ 	if (decode.modrm.mod < 3) {
+-		dyn_fill_ea(FC_ADDR);
++		dyn_fill_ea_checked(8,false);
+ 		gen_call_function_IR((void*)mmx_paddb, decode.modrm.val, FC_ADDR);
+ 	} else {
+ 		gen_call_function_I((void*)mmx_paddb, decode.modrm.val);
+@@ -174,7 +174,7 @@
+ 	dyn_get_modrm();
+ 
+ 	if (decode.modrm.mod < 3) {
+-		dyn_fill_ea(FC_ADDR);
++		dyn_fill_ea_checked(8,false);
+ 		gen_call_function_IR((void*)mmx_paddw, decode.modrm.val, FC_ADDR);
+ 	} else {
+ 		gen_call_function_I((void*)mmx_paddw, decode.modrm.val);
+@@ -202,7 +202,7 @@
+ 	dyn_get_modrm();
+ 
+ 	if (decode.modrm.mod < 3) {
+-		dyn_fill_ea(FC_ADDR);
++		dyn_fill_ea_checked(8,false);
+ 		gen_call_function_IR((void*)mmx_paddd, decode.modrm.val, FC_ADDR);
+ 	} else {
+ 		gen_call_function_I((void*)mmx_paddd, decode.modrm.val);
+@@ -230,7 +230,7 @@
+ 	dyn_get_modrm();
+ 
+ 	if (decode.modrm.mod < 3) {
+-		dyn_fill_ea(FC_ADDR);
++		dyn_fill_ea_checked(8,false);
+ 		gen_call_function_IR((void*)mmx_paddsb, decode.modrm.val, FC_ADDR);
+ 	} else {
+ 		gen_call_function_I((void*)mmx_paddsb, decode.modrm.val);
+@@ -258,7 +258,7 @@
+ 	dyn_get_modrm();
+ 
+ 	if (decode.modrm.mod < 3) {
+-		dyn_fill_ea(FC_ADDR);
++		dyn_fill_ea_checked(8,false);
+ 		gen_call_function_IR((void*)mmx_paddsw, decode.modrm.val, FC_ADDR);
+ 	} else {
+ 		gen_call_function_I((void*)mmx_paddsw, decode.modrm.val);
+@@ -286,7 +286,7 @@
+ 	dyn_get_modrm();
+ 
+ 	if (decode.modrm.mod < 3) {
+-		dyn_fill_ea(FC_ADDR);
++		dyn_fill_ea_checked(8,false);
+ 		gen_call_function_IR((void*)mmx_paddusb, decode.modrm.val, FC_ADDR);
+ 	} else {
+ 		gen_call_function_I((void*)mmx_paddusb, decode.modrm.val);
+@@ -314,7 +314,7 @@
+ 	dyn_get_modrm();
+ 
+ 	if (decode.modrm.mod < 3) {
+-		dyn_fill_ea(FC_ADDR);
++		dyn_fill_ea_checked(8,false);
+ 		gen_call_function_IR((void*)mmx_paddusw, decode.modrm.val, FC_ADDR);
+ 	} else {
+ 		gen_call_function_I((void*)mmx_paddusw, decode.modrm.val);
+@@ -342,7 +342,7 @@
+ 	dyn_get_modrm();
+ 
+ 	if (decode.modrm.mod < 3) {
+-		dyn_fill_ea(FC_ADDR);
++		dyn_fill_ea_checked(8,false);
+ 		gen_call_function_IR((void*)mmx_psubb, decode.modrm.val, FC_ADDR);
+ 	} else {
+ 		gen_call_function_I((void*)mmx_psubb, decode.modrm.val);
+@@ -370,7 +370,7 @@
+ 	dyn_get_modrm();
+ 
+ 	if (decode.modrm.mod < 3) {
+-		dyn_fill_ea(FC_ADDR);
++		dyn_fill_ea_checked(8,false);
+ 		gen_call_function_IR((void*)mmx_psubw, decode.modrm.val, FC_ADDR);
+ 	} else {
+ 		gen_call_function_I((void*)mmx_psubw, decode.modrm.val);
+@@ -398,7 +398,7 @@
+ 	dyn_get_modrm();
+ 
+ 	if (decode.modrm.mod < 3) {
+-		dyn_fill_ea(FC_ADDR);
++		dyn_fill_ea_checked(8,false);
+ 		gen_call_function_IR((void*)mmx_psubsb, decode.modrm.val, FC_ADDR);
+ 	} else {
+ 		gen_call_function_I((void*)mmx_psubsb, decode.modrm.val);
+@@ -426,7 +426,7 @@
+ 	dyn_get_modrm();
+ 
+ 	if (decode.modrm.mod < 3) {
+-		dyn_fill_ea(FC_ADDR);
++		dyn_fill_ea_checked(8,false);
+ 		gen_call_function_IR((void*)mmx_psubsw, decode.modrm.val, FC_ADDR);
+ 	} else {
+ 		gen_call_function_I((void*)mmx_psubsw, decode.modrm.val);
+@@ -454,7 +454,7 @@
+ 	dyn_get_modrm();
+ 
+ 	if (decode.modrm.mod < 3) {
+-		dyn_fill_ea(FC_ADDR);
++		dyn_fill_ea_checked(8,false);
+ 		gen_call_function_IR((void*)mmx_psubusb, decode.modrm.val, FC_ADDR);
+ 	} else {
+ 		gen_call_function_I((void*)mmx_psubusb, decode.modrm.val);
+@@ -482,7 +482,7 @@
+ 	dyn_get_modrm();
+ 
+ 	if (decode.modrm.mod < 3) {
+-		dyn_fill_ea(FC_ADDR);
++		dyn_fill_ea_checked(8,false);
+ 		gen_call_function_IR((void*)mmx_psubusw, decode.modrm.val, FC_ADDR);
+ 	} else {
+ 		gen_call_function_I((void*)mmx_psubusw, decode.modrm.val);
+@@ -510,7 +510,7 @@
+ 	dyn_get_modrm();
+ 
+ 	if (decode.modrm.mod < 3) {
+-		dyn_fill_ea(FC_ADDR);
++		dyn_fill_ea_checked(8,false);
+ 		gen_call_function_IR((void*)mmx_psubd, decode.modrm.val, FC_ADDR);
+ 	} else {
+ 		gen_call_function_I((void*)mmx_psubd, decode.modrm.val);
+@@ -538,7 +538,7 @@
+ 	dyn_get_modrm();
+ 
+ 	if (decode.modrm.mod < 3) {
+-		dyn_fill_ea(FC_ADDR);
++		dyn_fill_ea_checked(8,false);
+ 		gen_call_function_IR((void*)mmx_pmaddwd, decode.modrm.val, FC_ADDR);
+ 	} else {
+ 		gen_call_function_I((void*)mmx_pmaddwd, decode.modrm.val);
+@@ -566,7 +566,7 @@
+ 	dyn_get_modrm();
+ 
+ 	if (decode.modrm.mod < 3) {
+-		dyn_fill_ea(FC_ADDR);
++		dyn_fill_ea_checked(8,false);
+ 		gen_call_function_IR((void*)mmx_pmulhw, decode.modrm.val, FC_ADDR);
+ 	} else {
+ 		gen_call_function_I((void*)mmx_pmulhw, decode.modrm.val);
+@@ -594,7 +594,7 @@
+ 	dyn_get_modrm();
+ 
+ 	if (decode.modrm.mod < 3) {
+-		dyn_fill_ea(FC_ADDR);
++		dyn_fill_ea_checked(8,false);
+ 		gen_call_function_IR((void*)mmx_pmullw, decode.modrm.val, FC_ADDR);
+ 	} else {
+ 		gen_call_function_I((void*)mmx_pmullw, decode.modrm.val);
+@@ -622,7 +622,7 @@
+ 	dyn_get_modrm();
+ 
+ 	if (decode.modrm.mod < 3) {
+-		dyn_fill_ea(FC_ADDR);
++		dyn_fill_ea_checked(8,false);
+ 		gen_call_function_IR((void*)mmx_packuswb, decode.modrm.val, FC_ADDR);
+ 	} else {
+ 		gen_call_function_I((void*)mmx_packuswb, decode.modrm.val);
+@@ -721,7 +721,7 @@
+ 	dyn_get_modrm();
+ 
+ 	if (decode.modrm.mod < 3) {
+-		dyn_fill_ea(FC_ADDR);
++		dyn_fill_ea_checked(8,false);
+ 		gen_call_function_IR((void*)mmx_pslld, decode.modrm.val, FC_ADDR);
+ 	} else {
+ 		gen_call_function_I((void*)mmx_pslld, decode.modrm.val);
+@@ -750,7 +750,7 @@
+ 	dyn_get_modrm();
+ 
+ 	if (decode.modrm.mod < 3) {
+-		dyn_fill_ea(FC_ADDR);
++		dyn_fill_ea_checked(8,false);
+ 		gen_call_function_IR((void*)mmx_psllq, decode.modrm.val, FC_ADDR);
+ 	} else {
+ 		gen_call_function_I((void*)mmx_psllq, decode.modrm.val);
+@@ -779,7 +779,7 @@
+ 	dyn_get_modrm();
+ 
+ 	if (decode.modrm.mod < 3) {
+-		dyn_fill_ea(FC_ADDR);
++		dyn_fill_ea_checked(8,false);
+ 		gen_call_function_IR((void*)mmx_psrld, decode.modrm.val, FC_ADDR);
+ 	} else {
+ 		gen_call_function_I((void*)mmx_psrld, decode.modrm.val);
+@@ -808,7 +808,7 @@
+ 	dyn_get_modrm();
+ 
+ 	if (decode.modrm.mod < 3) {
+-		dyn_fill_ea(FC_ADDR);
++		dyn_fill_ea_checked(8,false);
+ 		gen_call_function_IR((void*)mmx_pcmpeqb, decode.modrm.val, FC_ADDR);
+ 	} else {
+ 		gen_call_function_I((void*)mmx_pcmpeqb, decode.modrm.val);
+@@ -837,7 +837,7 @@
+ 	dyn_get_modrm();
+ 
+ 	if (decode.modrm.mod < 3) {
+-		dyn_fill_ea(FC_ADDR);
++		dyn_fill_ea_checked(8,false);
+ 		gen_call_function_IR((void*)mmx_pcmpeqw, decode.modrm.val, FC_ADDR);
+ 	} else {
+ 		gen_call_function_I((void*)mmx_pcmpeqw, decode.modrm.val);
+@@ -866,7 +866,7 @@
+ 	dyn_get_modrm();
+ 
+ 	if (decode.modrm.mod < 3) {
+-		dyn_fill_ea(FC_ADDR);
++		dyn_fill_ea_checked(8,false);
+ 		gen_call_function_IR((void*)mmx_pcmpeqd, decode.modrm.val, FC_ADDR);
+ 	} else {
+ 		gen_call_function_I((void*)mmx_pcmpeqd, decode.modrm.val);
+@@ -895,7 +895,7 @@
+ 	dyn_get_modrm();
+ 
+ 	if (decode.modrm.mod < 3) {
+-		dyn_fill_ea(FC_ADDR);
++		dyn_fill_ea_checked(8,false);
+ 		gen_call_function_IR((void*)mmx_pcmpgtb, decode.modrm.val, FC_ADDR);
+ 	} else {
+ 		gen_call_function_I((void*)mmx_pcmpgtb, decode.modrm.val);
+@@ -924,7 +924,7 @@
+ 	dyn_get_modrm();
+ 
+ 	if (decode.modrm.mod < 3) {
+-		dyn_fill_ea(FC_ADDR);
++		dyn_fill_ea_checked(8,false);
+ 		gen_call_function_IR((void*)mmx_pcmpgtw, decode.modrm.val, FC_ADDR);
+ 	} else {
+ 		gen_call_function_I((void*)mmx_pcmpgtw, decode.modrm.val);
+@@ -953,7 +953,7 @@
+ 	dyn_get_modrm();
+ 
+ 	if (decode.modrm.mod < 3) {
+-		dyn_fill_ea(FC_ADDR);
++		dyn_fill_ea_checked(8,false);
+ 		gen_call_function_IR((void*)mmx_pcmpgtd, decode.modrm.val, FC_ADDR);
+ 	} else {
+ 		gen_call_function_I((void*)mmx_pcmpgtd, decode.modrm.val);
+@@ -982,7 +982,7 @@
+ 	dyn_get_modrm();
+ 
+ 	if (decode.modrm.mod < 3) {
+-		dyn_fill_ea(FC_ADDR);
++		dyn_fill_ea_checked(8,false);
+ 		gen_call_function_IR((void*)mmx_packsswb, decode.modrm.val, FC_ADDR);
+ 	} else {
+ 		gen_call_function_I((void*)mmx_packsswb, decode.modrm.val);
+@@ -1011,7 +1011,7 @@
+ 	dyn_get_modrm();
+ 
+ 	if (decode.modrm.mod < 3) {
+-		dyn_fill_ea(FC_ADDR);
++		dyn_fill_ea_checked(8,false);
+ 		gen_call_function_IR((void*)mmx_packssdw, decode.modrm.val, FC_ADDR);
+ 	} else {
+ 		gen_call_function_I((void*)mmx_packssdw, decode.modrm.val);
+@@ -1040,7 +1040,7 @@
+ 	dyn_get_modrm();
+ 
+ 	if (decode.modrm.mod < 3) {
+-		dyn_fill_ea(FC_ADDR);
++		dyn_fill_ea_checked(8,false);
+ 		gen_call_function_IR((void*)mmx_punpckhbw, decode.modrm.val, FC_ADDR);
+ 	} else {
+ 		gen_call_function_I((void*)mmx_punpckhbw, decode.modrm.val);
+@@ -1069,7 +1069,7 @@
+ 	dyn_get_modrm();
+ 
+ 	if (decode.modrm.mod < 3) {
+-		dyn_fill_ea(FC_ADDR);
++		dyn_fill_ea_checked(8,false);
+ 		gen_call_function_IR((void*)mmx_punpcklbw, decode.modrm.val, FC_ADDR);
+ 	} else {
+ 		gen_call_function_I((void*)mmx_punpcklbw, decode.modrm.val);
+@@ -1098,7 +1098,7 @@
+ 	dyn_get_modrm();
+ 
+ 	if (decode.modrm.mod < 3) {
+-		dyn_fill_ea(FC_ADDR);
++		dyn_fill_ea_checked(8,false);
+ 		gen_call_function_IR((void*)mmx_punpckhwd, decode.modrm.val, FC_ADDR);
+ 	} else {
+ 		gen_call_function_I((void*)mmx_punpckhwd, decode.modrm.val);
+@@ -1127,7 +1127,7 @@
+ 	dyn_get_modrm();
+ 
+ 	if (decode.modrm.mod < 3) {
+-		dyn_fill_ea(FC_ADDR);
++		dyn_fill_ea_checked(8,false);
+ 		gen_call_function_IR((void*)mmx_punpcklwd, decode.modrm.val, FC_ADDR);
+ 	} else {
+ 		gen_call_function_I((void*)mmx_punpcklwd, decode.modrm.val);
+@@ -1156,7 +1156,7 @@
+ 	dyn_get_modrm();
+ 
+ 	if (decode.modrm.mod < 3) {
+-		dyn_fill_ea(FC_ADDR);
++		dyn_fill_ea_checked(8,false);
+ 		gen_call_function_IR((void*)mmx_punpckldq, decode.modrm.val, FC_ADDR);
+ 	} else {
+ 		gen_call_function_I((void*)mmx_punpckldq, decode.modrm.val);
+@@ -1185,7 +1185,7 @@
+ 	dyn_get_modrm();
+ 
+ 	if (decode.modrm.mod < 3) {
+-		dyn_fill_ea(FC_ADDR);
++		dyn_fill_ea_checked(8,false);
+ 		gen_call_function_IR((void*)mmx_punpckhdq, decode.modrm.val, FC_ADDR);
+ 	} else {
+ 		gen_call_function_I((void*)mmx_punpckhdq, decode.modrm.val);
+@@ -1214,7 +1214,7 @@
+ 	dyn_get_modrm();
+ 
+ 	if (decode.modrm.mod < 3) {
+-		dyn_fill_ea(FC_ADDR);
++		dyn_fill_ea_checked(8,false);
+ 		gen_call_function_IR((void*)mmx_psllw, decode.modrm.val, FC_ADDR);
+ 	} else {
+ 		gen_call_function_I((void*)mmx_psllw, decode.modrm.val);
+@@ -1243,7 +1243,7 @@
+ 	dyn_get_modrm();
+ 
+ 	if (decode.modrm.mod < 3) {
+-		dyn_fill_ea(FC_ADDR);
++		dyn_fill_ea_checked(8,false);
+ 		gen_call_function_IR((void*)mmx_psrlw, decode.modrm.val, FC_ADDR);
+ 	} else {
+ 		gen_call_function_I((void*)mmx_psrlw, decode.modrm.val);
+@@ -1272,7 +1272,7 @@
+ 	dyn_get_modrm();
+ 
+ 	if (decode.modrm.mod < 3) {
+-		dyn_fill_ea(FC_ADDR);
++		dyn_fill_ea_checked(8,false);
+ 		gen_call_function_IR((void*)mmx_psrlq, decode.modrm.val, FC_ADDR);
+ 	} else {
+ 		gen_call_function_I((void*)mmx_psrlq, decode.modrm.val);
+@@ -1325,7 +1325,7 @@
+ 	dyn_get_modrm();
+ 
+ 	if (decode.modrm.mod < 3) {
+-		dyn_fill_ea(FC_ADDR);
++		dyn_fill_ea_checked(8,false);
+ 		gen_call_function_IR((void*)mmx_psraw, decode.modrm.val, FC_ADDR);
+ 	} else {
+ 		gen_call_function_I((void*)mmx_psraw, decode.modrm.val);
+@@ -1354,7 +1354,7 @@
+ 	dyn_get_modrm();
+ 
+ 	if (decode.modrm.mod < 3) {
+-		dyn_fill_ea(FC_ADDR);
++		dyn_fill_ea_checked(8,false);
+ 		gen_call_function_IR((void*)mmx_psrad, decode.modrm.val, FC_ADDR);
+ 	} else {
+ 		gen_call_function_I((void*)mmx_psrad, decode.modrm.val);
+@@ -1382,7 +1382,7 @@
+ {
+ 	dyn_get_modrm();
+ 	if (decode.modrm.mod < 3) {
+-		dyn_fill_ea(FC_ADDR);
++		dyn_fill_ea_checked(8,false);
+ 		gen_call_function_IR((void*)mmx_por, decode.modrm.val, FC_ADDR);
+ 	} else {
+ 		gen_call_function_I((void*)mmx_por, decode.modrm.val);
+@@ -1410,7 +1410,7 @@
+ {
+ 	dyn_get_modrm();
+ 	if (decode.modrm.mod < 3) {
+-		dyn_fill_ea(FC_ADDR);
++		dyn_fill_ea_checked(8,false);
+ 		gen_call_function_IR((void*)mmx_pxor, decode.modrm.val, FC_ADDR);
+ 	} else {
+ 		gen_call_function_I((void*)mmx_pxor, decode.modrm.val);
+@@ -1438,7 +1438,7 @@
+ {
+ 	dyn_get_modrm();
+ 	if (decode.modrm.mod < 3) {
+-		dyn_fill_ea(FC_ADDR);
++		dyn_fill_ea_checked(8,false);
+ 		gen_call_function_IR((void*)mmx_pand, decode.modrm.val, FC_ADDR);
+ 	} else {
+ 		gen_call_function_I((void*)mmx_pand, decode.modrm.val);
+@@ -1466,7 +1466,7 @@
+ {
+ 	dyn_get_modrm();
+ 	if (decode.modrm.mod < 3) {
+-		dyn_fill_ea(FC_ADDR);
++		dyn_fill_ea_checked(8,false);
+ 		gen_call_function_IR((void*)mmx_pandn, decode.modrm.val, FC_ADDR);
+ 	} else {
+ 		gen_call_function_I((void*)mmx_pandn, decode.modrm.val);
+--- a/src/cpu/core_dynrec/operators.h
++++ b/src/cpu/core_dynrec/operators.h
+@@ -1640,6 +1640,14 @@
+ }
+ 
+ 
++//BMDOS: string instructions use checked memory accesses, like the other instructions. A page fault (or a write
++//       to the running block) ends the loop with the repetitions left (at least 1), so the block is left through
++//       string_break, with (e)cx, (e)si, (e)di and eip those of the string instruction, and CPU_Core_Dynrec_Run
++//       raises the exception. Without this the fault handler ran inside the instruction (PAGING_PageFault), with
++//       eip still at the start of the block: if the OS switched tasks in it, DOSBOX_WipePageFaultQueue later made
++//       the instructions before it in the block run twice.
++static bool dynrec_string_fault=false;
++
+ static Bit16u DRC_CALL_CONV dynrec_movsb_word(Bit16u count,Bit16s add_index,PhysPt si_base,PhysPt di_base) DRC_FC;
+ static Bit16u DRC_CALL_CONV dynrec_movsb_word(Bit16u count,Bit16s add_index,PhysPt si_base,PhysPt di_base) {
+ 	Bit16u count_left;
+@@ -1651,11 +1659,12 @@
+ 		CPU_Cycles=0;
+ 	}
+ 	for (;count>0;count--) {
+-		mem_writeb(di_base+reg_di,mem_readb(si_base+reg_si));
++		Bit8u val;
++		if (GCC_UNLIKELY(mem_readb_checked(si_base+reg_si,&val) || mem_writeb_checked(di_base+reg_di,val))) { dynrec_string_fault=true; break; }
+ 		reg_si+=add_index;
+ 		reg_di+=add_index;
+ 	}
+-	return count_left;
++	return count_left+count;
+ }
+ 
+ static Bit32u DRC_CALL_CONV dynrec_movsb_dword(Bit32u count,Bit32s add_index,PhysPt si_base,PhysPt di_base) DRC_FC;
+@@ -1669,11 +1678,12 @@
+ 		CPU_Cycles=0;
+ 	}
+ 	for (;count>0;count--) {
+-		mem_writeb(di_base+reg_edi,mem_readb(si_base+reg_esi));
++		Bit8u val;
++		if (GCC_UNLIKELY(mem_readb_checked(si_base+reg_esi,&val) || mem_writeb_checked(di_base+reg_edi,val))) { dynrec_string_fault=true; break; }
+ 		reg_esi+=add_index;
+ 		reg_edi+=add_index;
+ 	}
+-	return count_left;
++	return count_left+count;
+ }
+ 
+ static Bit16u DRC_CALL_CONV dynrec_movsw_word(Bit16u count,Bit16s add_index,PhysPt si_base,PhysPt di_base) DRC_FC;
+@@ -1688,11 +1698,12 @@
+ 	}
+ 	add_index<<=1;
+ 	for (;count>0;count--) {
+-		mem_writew(di_base+reg_di,mem_readw(si_base+reg_si));
++		Bit16u val;
++		if (GCC_UNLIKELY(mem_readw_checked(si_base+reg_si,&val) || mem_writew_checked(di_base+reg_di,val))) { dynrec_string_fault=true; break; }
+ 		reg_si+=add_index;
+ 		reg_di+=add_index;
+ 	}
+-	return count_left;
++	return count_left+count;
+ }
+ 
+ static Bit32u DRC_CALL_CONV dynrec_movsw_dword(Bit32u count,Bit32s add_index,PhysPt si_base,PhysPt di_base) DRC_FC;
+@@ -1707,11 +1718,12 @@
+ 	}
+ 	add_index<<=1;
+ 	for (;count>0;count--) {
+-		mem_writew(di_base+reg_edi,mem_readw(si_base+reg_esi));
++		Bit16u val;
++		if (GCC_UNLIKELY(mem_readw_checked(si_base+reg_esi,&val) || mem_writew_checked(di_base+reg_edi,val))) { dynrec_string_fault=true; break; }
+ 		reg_esi+=add_index;
+ 		reg_edi+=add_index;
+ 	}
+-	return count_left;
++	return count_left+count;
+ }
+ 
+ static Bit16u DRC_CALL_CONV dynrec_movsd_word(Bit16u count,Bit16s add_index,PhysPt si_base,PhysPt di_base) DRC_FC;
+@@ -1726,11 +1738,12 @@
+ 	}
+ 	add_index<<=2;
+ 	for (;count>0;count--) {
+-		mem_writed(di_base+reg_di,mem_readd(si_base+reg_si));
++		Bit32u val;
++		if (GCC_UNLIKELY(mem_readd_checked(si_base+reg_si,&val) || mem_writed_checked(di_base+reg_di,val))) { dynrec_string_fault=true; break; }
+ 		reg_si+=add_index;
+ 		reg_di+=add_index;
+ 	}
+-	return count_left;
++	return count_left+count;
+ }
+ 
+ static Bit32u DRC_CALL_CONV dynrec_movsd_dword(Bit32u count,Bit32s add_index,PhysPt si_base,PhysPt di_base) DRC_FC;
+@@ -1745,11 +1758,12 @@
+ 	}
+ 	add_index<<=2;
+ 	for (;count>0;count--) {
+-		mem_writed(di_base+reg_edi,mem_readd(si_base+reg_esi));
++		Bit32u val;
++		if (GCC_UNLIKELY(mem_readd_checked(si_base+reg_esi,&val) || mem_writed_checked(di_base+reg_edi,val))) { dynrec_string_fault=true; break; }
+ 		reg_esi+=add_index;
+ 		reg_edi+=add_index;
+ 	}
+-	return count_left;
++	return count_left+count;
+ }
+ 
+ 
+@@ -1764,10 +1778,10 @@
+ 		CPU_Cycles=0;
+ 	}
+ 	for (;count>0;count--) {
+-		reg_al=mem_readb(si_base+reg_si);
++		if (GCC_UNLIKELY(mem_readb_checked(si_base+reg_si,&reg_al))) { dynrec_string_fault=true; break; }
+ 		reg_si+=add_index;
+ 	}
+-	return count_left;
++	return count_left+count;
+ }
+ 
+ static Bit32u DRC_CALL_CONV dynrec_lodsb_dword(Bit32u count,Bit32s add_index,PhysPt si_base) DRC_FC;
+@@ -1781,10 +1795,10 @@
+ 		CPU_Cycles=0;
+ 	}
+ 	for (;count>0;count--) {
+-		reg_al=mem_readb(si_base+reg_esi);
++		if (GCC_UNLIKELY(mem_readb_checked(si_base+reg_esi,&reg_al))) { dynrec_string_fault=true; break; }
+ 		reg_esi+=add_index;
+ 	}
+-	return count_left;
++	return count_left+count;
+ }
+ 
+ static Bit16u DRC_CALL_CONV dynrec_lodsw_word(Bit16u count,Bit16s add_index,PhysPt si_base) DRC_FC;
+@@ -1799,10 +1813,10 @@
+ 	}
+ 	add_index<<=1;
+ 	for (;count>0;count--) {
+-		reg_ax=mem_readw(si_base+reg_si);
++		if (GCC_UNLIKELY(mem_readw_checked(si_base+reg_si,&reg_ax))) { dynrec_string_fault=true; break; }
+ 		reg_si+=add_index;
+ 	}
+-	return count_left;
++	return count_left+count;
+ }
+ 
+ static Bit32u DRC_CALL_CONV dynrec_lodsw_dword(Bit32u count,Bit32s add_index,PhysPt si_base) DRC_FC;
+@@ -1817,10 +1831,10 @@
+ 	}
+ 	add_index<<=1;
+ 	for (;count>0;count--) {
+-		reg_ax=mem_readw(si_base+reg_esi);
++		if (GCC_UNLIKELY(mem_readw_checked(si_base+reg_esi,&reg_ax))) { dynrec_string_fault=true; break; }
+ 		reg_esi+=add_index;
+ 	}
+-	return count_left;
++	return count_left+count;
+ }
+ 
+ static Bit16u DRC_CALL_CONV dynrec_lodsd_word(Bit16u count,Bit16s add_index,PhysPt si_base) DRC_FC;
+@@ -1835,10 +1849,10 @@
+ 	}
+ 	add_index<<=2;
+ 	for (;count>0;count--) {
+-		reg_eax=mem_readd(si_base+reg_si);
++		if (GCC_UNLIKELY(mem_readd_checked(si_base+reg_si,&reg_eax))) { dynrec_string_fault=true; break; }
+ 		reg_si+=add_index;
+ 	}
+-	return count_left;
++	return count_left+count;
+ }
+ 
+ static Bit32u DRC_CALL_CONV dynrec_lodsd_dword(Bit32u count,Bit32s add_index,PhysPt si_base) DRC_FC;
+@@ -1853,10 +1867,10 @@
+ 	}
+ 	add_index<<=2;
+ 	for (;count>0;count--) {
+-		reg_eax=mem_readd(si_base+reg_esi);
++		if (GCC_UNLIKELY(mem_readd_checked(si_base+reg_esi,&reg_eax))) { dynrec_string_fault=true; break; }
+ 		reg_esi+=add_index;
+ 	}
+-	return count_left;
++	return count_left+count;
+ }
+ 
+ 
+@@ -1871,10 +1885,10 @@
+ 		CPU_Cycles=0;
+ 	}
+ 	for (;count>0;count--) {
+-		mem_writeb(di_base+reg_di,reg_al);
++		if (GCC_UNLIKELY(mem_writeb_checked(di_base+reg_di,reg_al))) { dynrec_string_fault=true; break; }
+ 		reg_di+=add_index;
+ 	}
+-	return count_left;
++	return count_left+count;
+ }
+ 
+ static Bit32u DRC_CALL_CONV dynrec_stosb_dword(Bit32u count,Bit32s add_index,PhysPt di_base) DRC_FC;
+@@ -1888,10 +1902,10 @@
+ 		CPU_Cycles=0;
+ 	}
+ 	for (;count>0;count--) {
+-		mem_writeb(di_base+reg_edi,reg_al);
++		if (GCC_UNLIKELY(mem_writeb_checked(di_base+reg_edi,reg_al))) { dynrec_string_fault=true; break; }
+ 		reg_edi+=add_index;
+ 	}
+-	return count_left;
++	return count_left+count;
+ }
+ 
+ static Bit16u DRC_CALL_CONV dynrec_stosw_word(Bit16u count,Bit16s add_index,PhysPt di_base) DRC_FC;
+@@ -1906,10 +1920,10 @@
+ 	}
+ 	add_index<<=1;
+ 	for (;count>0;count--) {
+-		mem_writew(di_base+reg_di,reg_ax);
++		if (GCC_UNLIKELY(mem_writew_checked(di_base+reg_di,reg_ax))) { dynrec_string_fault=true; break; }
+ 		reg_di+=add_index;
+ 	}
+-	return count_left;
++	return count_left+count;
+ }
+ 
+ static Bit32u DRC_CALL_CONV dynrec_stosw_dword(Bit32u count,Bit32s add_index,PhysPt di_base) DRC_FC;
+@@ -1924,10 +1938,10 @@
+ 	}
+ 	add_index<<=1;
+ 	for (;count>0;count--) {
+-		mem_writew(di_base+reg_edi,reg_ax);
++		if (GCC_UNLIKELY(mem_writew_checked(di_base+reg_edi,reg_ax))) { dynrec_string_fault=true; break; }
+ 		reg_edi+=add_index;
+ 	}
+-	return count_left;
++	return count_left+count;
+ }
+ 
+ static Bit16u DRC_CALL_CONV dynrec_stosd_word(Bit16u count,Bit16s add_index,PhysPt di_base) DRC_FC;
+@@ -1942,10 +1956,10 @@
+ 	}
+ 	add_index<<=2;
+ 	for (;count>0;count--) {
+-		mem_writed(di_base+reg_di,reg_eax);
++		if (GCC_UNLIKELY(mem_writed_checked(di_base+reg_di,reg_eax))) { dynrec_string_fault=true; break; }
+ 		reg_di+=add_index;
+ 	}
+-	return count_left;
++	return count_left+count;
+ }
+ 
+ static Bit32u DRC_CALL_CONV dynrec_stosd_dword(Bit32u count,Bit32s add_index,PhysPt di_base) DRC_FC;
+@@ -1960,10 +1974,10 @@
+ 	}
+ 	add_index<<=2;
+ 	for (;count>0;count--) {
+-		mem_writed(di_base+reg_edi,reg_eax);
++		if (GCC_UNLIKELY(mem_writed_checked(di_base+reg_edi,reg_eax))) { dynrec_string_fault=true; break; }
+ 		reg_edi+=add_index;
+ 	}
+-	return count_left;
++	return count_left+count;
+ }
+ 
+ 
+@@ -1993,6 +2007,71 @@
+ 	Bit32u val=mem_readd(SegPhys(ss) + (reg_esp & cpu.stack.mask));
+ 	reg_esp=(reg_esp&cpu.stack.notmask)|((reg_esp+4)&cpu.stack.mask);
+ 	return val;
++}
++
++//BMDOS: the same with checked memory accesses (true: page fault, nothing changed), used with paging
++static bool DRC_CALL_CONV dynrec_push_word_checked(Bit16u value) DRC_FC;
++static bool DRC_CALL_CONV dynrec_push_word_checked(Bit16u value) {
++	Bit32u new_esp=(reg_esp&cpu.stack.notmask)|((reg_esp-2)&cpu.stack.mask);
++	if (GCC_UNLIKELY(mem_writew_checked(SegPhys(ss) + (new_esp & cpu.stack.mask),value))) return true;
++	reg_esp=new_esp;
++	return false;
++}
++
++static bool DRC_CALL_CONV dynrec_push_dword_checked(Bit32u value) DRC_FC;
++static bool DRC_CALL_CONV dynrec_push_dword_checked(Bit32u value) {
++	Bit32u new_esp=(reg_esp&cpu.stack.notmask)|((reg_esp-4)&cpu.stack.mask);
++	if (GCC_UNLIKELY(mem_writed_checked(SegPhys(ss) + (new_esp & cpu.stack.mask),value))) return true;
++	reg_esp=new_esp;
++	return false;
++}
++
++static bool DRC_CALL_CONV dynrec_pop_word_checked(void) DRC_FC;
++static bool DRC_CALL_CONV dynrec_pop_word_checked(void) {
++	if (GCC_UNLIKELY(mem_readw_checked(SegPhys(ss) + (reg_esp & cpu.stack.mask),(Bit16u*)(&core_dynrec.readdata)))) return true;
++	reg_esp=(reg_esp&cpu.stack.notmask)|((reg_esp+2)&cpu.stack.mask);
++	return false;
++}
++
++static bool DRC_CALL_CONV dynrec_pop_dword_checked(void) DRC_FC;
++static bool DRC_CALL_CONV dynrec_pop_dword_checked(void) {
++	if (GCC_UNLIKELY(mem_readd_checked(SegPhys(ss) + (reg_esp & cpu.stack.mask),(Bit32u*)(&core_dynrec.readdata)))) return true;
++	reg_esp=(reg_esp&cpu.stack.notmask)|((reg_esp+4)&cpu.stack.mask);
++	return false;
++}
++
++// would an access to the page of this address cause a page fault? Only a page not linked yet needs a look.
++static INLINE bool dynrec_check_page(PhysPt addr,bool write) {
++	Bit8u val;
++	if (!get_tlb_read(addr) && (get_tlb_readhandler(addr)->flags & PFLAG_INIT) && mem_readb_checked(addr,&val)) return true;
++	if (write && !get_tlb_write(addr) && (get_tlb_writehandler(addr)->flags & PFLAG_INIT)) {
++		if (mem_readb_checked(addr,&val) || mem_writeb_checked(addr,val)) return true;
++	}
++	return false;
++}
++
++static bool DRC_CALL_CONV dynrec_check_read(PhysPt addr,Bit32u size) DRC_FC;
++static bool DRC_CALL_CONV dynrec_check_read(PhysPt addr,Bit32u size) {
++	PhysPt last=addr+size-1;
++	return dynrec_check_page(addr,false) || (((addr^last)&~0xfff) && dynrec_check_page(last,false));
++}
++
++static bool DRC_CALL_CONV dynrec_check_write(PhysPt addr,Bit32u size) DRC_FC;
++static bool DRC_CALL_CONV dynrec_check_write(PhysPt addr,Bit32u size) {
++	PhysPt last=addr+size-1;
++	return dynrec_check_page(addr,true) || (((addr^last)&~0xfff) && dynrec_check_page(last,true));
++}
++
++enum CheckStackType { CHECK_PUSH=0, CHECK_POP, CHECK_LEAVE, CHECK_PUSHF, CHECK_POPF, CHECK_IRET };
++
++static bool DRC_CALL_CONV dynrec_check_stack(Bit32u type,Bit32u size) DRC_FC;
++static bool DRC_CALL_CONV dynrec_check_stack(Bit32u type,Bit32u size) {
++	// these may raise another exception, or not use the stack at all
++	if (type>=CHECK_PUSHF && cpu.pmode && GETFLAG(VM)) return false;
++	if (type==CHECK_IRET && GETFLAG(NT)) return false;
++	bool push=(type==CHECK_PUSH || type==CHECK_PUSHF);
++	Bit32u sp=((type==CHECK_LEAVE ? reg_ebp : reg_esp)-(push ? size : 0))&cpu.stack.mask;
++	return push ? dynrec_check_write(SegPhys(ss)+sp,size) : dynrec_check_read(SegPhys(ss)+sp,size);
+ }
+ 
+ static bool DRC_CALL_CONV dynrec_io_writeB(Bitu port) DRC_FC;
+--- a/src/cpu/core_dynrec.cpp
++++ b/src/cpu/core_dynrec.cpp
+@@ -197,6 +197,66 @@
+ 	execution process, or returning from the core etc.
+ */
+ 
++//BMDOS: is the instruction at cs:eip a string instruction?
++static bool dynrec_at_string_op(void) {
++	for (Bitu i=0;i<15;i++) {
++		PhysPt addr=SegPhys(cs)+reg_eip+i;
++		HostPt page=get_tlb_read(addr);
++		if (!page) return false; // the fault was in fetching the instruction
++		switch (host_readb(page+addr)) {
++		case 0x26: case 0x2e: case 0x36: case 0x3e: case 0x64: case 0x65: case 0x66: case 0x67: case 0xf0: case 0xf2: case 0xf3:
++			continue;
++		case 0x6c: case 0x6d: case 0x6e: case 0x6f: case 0xa4: case 0xa5: case 0xa6: case 0xa7:
++		case 0xaa: case 0xab: case 0xac: case 0xad: case 0xae: case 0xaf:
++			return true;
++		default:
++			return false;
++		}
++	}
++	return false;
++}
++
++//BMDOS: have the normal core run one instruction (CPU_Cycles is 1). A page fault in it is thrown, not handled inside
++//       the instruction: the normal core puts back what it changed, and the OS returns to the instruction to run it again.
++static Bits dynrec_normal_run(void) {
++	if (!paging.enabled) return CPU_Core_Normal_Run();
++	CPU_Regs regs=cpu_regs;
++	LazyFlags flags=lflags;
++	Segments segs=Segs;
++#if C_FPU
++	Bitu fpu_top=TOP;
++	FPU_Tag fpu_tags[9];
++	memcpy(fpu_tags,fpu.tags,sizeof(fpu_tags));
++#endif
++	paging_throw.cs=(Bit16u)SegValue(cs);
++	paging_throw.ss=(Bit16u)SegValue(ss);
++	paging_throw.cpl=cpu.cpl;
++	paging_throw.active=true;
++	Bits ret;
++	try {
++		ret=CPU_Core_Normal_Run();
++		paging_throw.active=false;
++	} catch (GuestPageFaultException& pf) {
++		paging_throw.active=false;
++		// instructions may set a register (XCHG, XADD, LES...), the lazy flags or the FPU's stack (FLD) before the
++		// memory access that faults. String instructions have to keep how far they got.
++		Bit32u done_ecx=reg_ecx, done_esi=reg_esi, done_edi=reg_edi;
++		bool string_op=dynrec_at_string_op();
++		cpu_regs=regs;
++		lflags=flags;
++		Segs=segs;
++#if C_FPU
++		TOP=fpu_top;
++		memcpy(fpu.tags,fpu_tags,sizeof(fpu_tags));
++#endif
++		if (string_op) { reg_ecx=done_ecx; reg_esi=done_esi; reg_edi=done_edi; }
++		CPU_Exception(EXCEPTION_PF,pf.faultcode);
++		cpu.trap_skip=true; // single stepping: the instruction hasn't run
++		ret=CBRET_NONE;
++	}
++	return ret;
++}
++
+ Bits CPU_Core_Dynrec_Run(void) {
+ 	for (;;) {
+ 		// Determine the linear address of CS:EIP
+@@ -214,22 +274,36 @@
+ 		}
+ 
+ 		// page doesn't contain code or is special
+-		if (GCC_UNLIKELY(!chandler)) return CPU_Core_Normal_Run();
++		if (GCC_UNLIKELY(!chandler)) {
++			//BMDOS: with paging, one instruction at a time (see dynrec_normal_run)
++			if (paging.enabled) {
++				CPU_CycleLeft+=CPU_Cycles;
++				CPU_Cycles=1;
++			}
++			return dynrec_normal_run();
++		}
+ 
+ 		// find correct Dynamic Block to run
+ 		CacheBlockDynRec * block=chandler->FindCacheBlock(ip_point&4095);
+ 		if (!block) {
+ 			// no block found, thus translate the instruction stream
+ 			// unless the instruction is known to be modified
+-			if (!chandler->invalidation_map || (chandler->invalidation_map[ip_point&4095]<4)) {
++			//BMDOS: nor if it may run into a page that isn't there (the normal core raises the page fault if it does)
++			if ((!chandler->invalidation_map || (chandler->invalidation_map[ip_point&4095]<4))
++				&& ((ip_point&4095)<=4096-16 || PAGING_CodePageReady((ip_point|4095)+1))) {
+ 				// translate up to 32 instructions
+ 				block=CreateCacheBlock(chandler,ip_point,32);
+ 			} else {
+ 				// let the normal core handle this instruction to avoid zero-sized blocks
+ 				Bitu old_cycles=CPU_Cycles;
+ 				CPU_Cycles=1;
+-				Bits nc_retcode=CPU_Core_Normal_Run();
++				Bits nc_retcode=dynrec_normal_run();
+ 				if (!nc_retcode) {
++					//BMDOS: HLT (or the trap flag) has chosen another core, which has to run now
++					if (cpudecoder!=&CPU_Core_Dynrec_Run) {
++						CPU_CycleLeft+=old_cycles-1;
++						return CBRET_NONE;
++					}
+ 					CPU_Cycles=old_cycles-1;
+ 					if (old_cycles <= 1)
+ 						return CBRET_NONE;
+@@ -281,6 +355,18 @@
+ 			if (DEBUG_HeavyIsBreakpoint()) return debugCallback;
+ #endif
+ #endif
++			//BMDOS: a string instruction stopped at a page fault or at a write to its own block
++			if (GCC_UNLIKELY(dynrec_string_fault)) {
++				dynrec_string_fault=false;
++				if (cpu.exception.which!=SMC_CURRENT_BLOCK) {
++					CPU_Exception(cpu.exception.which,cpu.exception.error);
++					break;
++				}
++				cpu.exception.which=0;
++				CPU_CycleLeft+=CPU_Cycles;
++				CPU_Cycles=1;
++				return dynrec_normal_run();
++			}
+ 			return CBRET_NONE;
+ 
+ 		case BR_CallBack:
+@@ -298,7 +384,7 @@
+ 			// handle this instruction
+ 			CPU_CycleLeft+=CPU_Cycles;
+ 			CPU_Cycles=1;
+-			return CPU_Core_Normal_Run();
++			return dynrec_normal_run();
+ 
+ #if (C_DEBUG)
+ 		case BR_OpcodeFull:
+@@ -339,7 +425,7 @@
+ 	cpu.trap_skip = false;
+ 
+ 	// let the normal core execute the next (only one!) instruction
+-	Bits ret=CPU_Core_Normal_Run();
++	Bits ret=dynrec_normal_run();
+ 
+ 	// trap to int1 unless the last instruction deferred this
+ 	// (allows hardware interrupts to be served without interaction)
+--- a/src/cpu/paging.cpp
++++ b/src/cpu/paging.cpp
+@@ -269,6 +269,8 @@
+ }
+ */
+ 
++bool CPU_IsDynrecDecoder(void);
++
+ static Bits PageFaultCore(void) {
+ 	CPU_CycleLeft+=CPU_Cycles;
+ 	CPU_Cycles=1;
+@@ -307,7 +309,27 @@
+ Bitu DEBUG_EnableDebugger(void);
+ #endif
+ 
++PagingThrowState paging_throw;
++
++bool PAGING_CodePageReady(PhysPt lin_addr) {
++	if (!paging.enabled || get_tlb_read(lin_addr)) return true;
++	X86PageEntry table, entry;
++	table.load=phys_readd((paging.base.page<<12)+(lin_addr>>22)*4);
++	if (!table.block.p) return false;
++	entry.load=phys_readd((table.block.base<<12)+((lin_addr>>12)&0x3ff)*4);
++	if (!entry.block.p) return false;
++	return ((cpu.cpl&cpu.mpl)!=3 || (table.block.us && entry.block.us));
++}
++
+ void PAGING_PageFault(PhysPt lin_addr,Bitu page_addr,Bitu faultcode) {
++	//BMDOS: leave the instruction instead of running the fault handler inside it. Not in a nested page or I/O fault
++	//       (another cpudecoder), nor once the instruction has begun to change the stack or privilege level.
++	if (paging_throw.active && !pf_queue.used && !paging_prevent_exception_jump
++		&& paging_throw.cs==SegValue(cs) && paging_throw.ss==SegValue(ss) && paging_throw.cpl==cpu.cpl && cpu.mpl==3
++		&& cpudecoder!=&PageFaultCore && CPU_IsDynrecDecoder()) {
++		paging.cr2=lin_addr;
++		THROW_PAGE_FAULT(faultcode);
++	}
+ #ifdef C_DBP_PAGE_FAULT_QUEUE_WIPE
+ 	if (pf_queue.used > 60)
+ 	{
+@@ -1796,4 +1818,13 @@
+ 	}
+ 	if (ar.mode == DBPArchive::MODE_ZERO)
+ 		pf_queue.used = 0;
++}
++
++//BMDOS
++bool CPU_IsDynrecDecoder(void) {
++#if C_DYNREC
++	return (cpudecoder==&CPU_Core_Dynrec_Run || cpudecoder==&CPU_Core_Dynrec_Trap_Run);
++#else
++	return false;
++#endif
+ }

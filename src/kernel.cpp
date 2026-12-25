@@ -1,8 +1,23 @@
 //
 // kernel.cpp
 //
-// This file is part of BMDOS, a bare metal MS-DOS PC emulator for
-// the Raspberry Pi. See LICENSE for licensing details.
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     https://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+//
+// Modifications Copyright (C) 2026 aminch <https://github.com/aminch>
+// Modified for BMA800XL from BMC64's src/kernel.cpp: parts of the USB,
+// frame buffer and sound handling come from it; the rest is BMA800XL's.
+//
+// Modified for BMApple2, BMAtariST, BMNeXT and BMDOS.
 //
 // The USB sticks follow Circle's doc/usb-plug-and-play.txt and
 // addon/fatfs/diskio.cpp (from BMA800XL).
@@ -18,6 +33,7 @@
 #include "logging.h"
 #include "network.h"
 #include "pi45/board.h"
+#include "update/update.h"
 
 #include <assert.h>
 #include <stdio.h>
@@ -251,6 +267,10 @@ bool CKernel::Initialize(void) {
   }
   CGlueStdioInit(mConsole);
   mLog.Flush();
+
+  // Finish an update that was interrupted (and reboot into it), and note
+  // whether /bmdos-update.zip is waiting (src/update/).
+  update_boot_check();
 
   // Before USB, as BMC64 does: the Pi 3's Ethernet is a USB device and
   // joins the network stack once USB finds it.
@@ -886,7 +906,17 @@ bool CKernel::DisplayMatchRate(double fps) {
   return changed;
 }
 
-bool CKernel::DisplayResolutionChoice(void) { return mVideo.ResolutionChoice(); }
+int CKernel::DisplayCaps(void) {
+#if RASPPI >= 5
+  // The Pi 5's firmware ignores hdmi_mode.
+  return mVideo.ResolutionChoice() ? HOST_DISPLAY_SIZE : 0;
+#else
+  // The Pi 4 B has composite video; the Pi 400 doesn't.
+  return CMachineInfo::Get()->GetMachineModel() == MachineModel4B
+             ? HOST_DISPLAY_CONFIG | HOST_DISPLAY_COMPOSITE
+             : HOST_DISPLAY_CONFIG;
+#endif
+}
 
 // Time spent in VideoPresent()'s three parts, in clock ticks, for the log
 // (host_video_times()).
@@ -1014,7 +1044,9 @@ bool CKernel::DisplayMatchRate(double fps) {
   return false;
 }
 
-bool CKernel::DisplayResolutionChoice(void) { return false; }
+int CKernel::DisplayCaps(void) {
+  return HOST_DISPLAY_CONFIG | HOST_DISPLAY_COMPOSITE;
+}
 
 void CKernel::VideoPresent(int wait_vsync) {
   // Let Circle's tasks (VCHIQ in particular) run once per frame.
@@ -1196,9 +1228,7 @@ int host_display_match_rate(double fps) {
   return CKernel::Get()->DisplayMatchRate(fps) ? 1 : 0;
 }
 
-int host_display_resolution_choice(void) {
-  return CKernel::Get()->DisplayResolutionChoice() ? 1 : 0;
-}
+int host_display_caps(void) { return CKernel::Get()->DisplayCaps(); }
 
 void host_network_status(char *text, unsigned size) {
   static const char *const kStatus[] = {

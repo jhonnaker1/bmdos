@@ -1,6 +1,26 @@
 //
 // webui_fs.h
 //
+// BMC64 - A bare metal Commodore emulator for Raspberry Pi
+// Copyright (C) 2026 aminch <https://github.com/aminch>
+//
+// This program is free software: you can redistribute it and/or modify
+// it under the terms of the GNU General Public License as published by
+// the Free Software Foundation, either version 3 of the License, or
+// (at your option) any later version.
+//
+// This program is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+// GNU General Public License for more details.
+//
+// You should have received a copy of the GNU General Public License
+// along with this program.  If not, see <https://www.gnu.org/licenses/>.
+//
+// From BMC64's src/webui/webui_fs.h, unchanged.
+//
+// Modified for BMApple2, BMAtariST, BMNeXT and BMDOS.
+//
 // Filesystem endpoints for the web UI: directory listing and download
 // (read-only) plus a single streamed upload path. All access is confined
 // to the configured SD card volume and sandboxed against path traversal;
@@ -8,20 +28,11 @@
 // FatFs calls are serialised with the emulator by FF_FS_REENTRANT and
 // chunked so a transfer never holds the volume lock for long.
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
-//
-//     https://www.apache.org/licenses/LICENSE-2.0
-//
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
 
 #ifndef _webui_fs_h
 #define _webui_fs_h
+
+#include <circle/types.h>
 
 class CSocket;
 
@@ -47,7 +58,7 @@ void WebUiFsUpload(CSocket *socket, const char *query,
 
 // POST /api/fs/save?vol=SD&path=/settings.txt  <- the raw request body
 // replaces one of the editable config files (cmdline.txt, config.txt,
-// wpa_supplicant.conf, previous.cfg, bmdos.cfg): up to 256 KB of
+// wpa_supplicant.conf, video.txt, bmdos.cfg and a profile's): up to 256 KB of
 // text, no NUL bytes. Written to "<name>.part", with the previous version
 // kept as "<name>.bak". Arguments are as for WebUiFsUpload. GET /api/fs/list
 // marks the editable entries with "edit":true.
@@ -77,5 +88,15 @@ void WebUiFsRename(CSocket *socket, const char *query);
 // be started: a disk image, put in the drive that boots it, and the
 // machine restarted. Answers 202 once queued; the outcome isn't reported.
 void WebUiFsAutostart(CSocket *socket, const char *query);
+
+// The file a query's vol and path name, as the emulator opens it
+// ("SD:/dos/x.img"), into OUT. FALSE if there is no such file, with the
+// response sent.
+boolean WebUiFsImagePath(CSocket *socket, const char *query, char *out,
+                         unsigned size);
+
+// Sends JSON from the emulator, whose file names are as FatFs has them
+// (CP850), in UTF-8.
+void WebUiFsSendJson(CSocket *socket, const char *json);
 
 #endif

@@ -14,16 +14,22 @@ runs in the PC simulator (`tools/hostsim`, see [SIMULATOR.md](SIMULATOR.md)).
 |------------------|-------------------------------------------------------------|
 | `kernel8-rpi4.img`, `kernel_2712.img` | BMDOS for the Pi 4 and Pi 400, and the Pi 5, 500 and 500+ |
 | `bootcode.bin`, `start.elf`, `fixup.dat`, `start4.elf`, `fixup4.dat`, `armstub8-rpi4.bin`, `*.dtb`, `overlays/` | Raspberry Pi firmware |
-| `config.txt`     | Raspberry Pi firmware settings: the display mode            |
+| `config.txt`     | Raspberry Pi firmware settings                              |
+| `video.txt`      | The display mode on the Pi 4 (the menu's Video, Mode)       |
 | `cmdline.txt`    | BMDOS's options (see Options)                               |
 | `bmdos.cfg`      | Settings changed in BMDOS's menu, and DOSBox Pure's (written by BMDOS) |
 | `dos/`           | For your games and programs (any folder works)              |
 | `dos/system/`    | DOSBox Pure's own files: operating system images, MIDI sound fonts and ROMs (see its README) |
 | `dos/saves/`     | DOSBox Pure's saves: what a game writes, and saved states   |
+| `profiles/`      | Your profiles (made by BMDOS; see Profiles)                 |
+| `screencaptures/`| Screen captures (made by BMDOS)                             |
+| `bmdos-manifest.txt`, `backup/` | The updater's list of files, and the files it replaced ([UPDATER.md](UPDATER.md)) |
 | `firmware/`      | Wi-Fi firmware                                              |
 
 DOSBox Pure writes saves straight to the card, and BMDOS pushes everything
-out to the card every second, so the Pi can be switched off at any time.
+out to the card every second, so the Pi can be switched off at any time. (An
+operating system on a hard disk image has caches of its own: shut Windows
+down first, and exit programs in DOS.)
 
 ## Games and programs
 
@@ -47,6 +53,52 @@ the arrows (or the gamepad) and Enter. Right (or the gamepad's right)
 sets it to start by itself next time; *Go to Command Line* gives the DOS
 prompt. When the program ends, the start menu comes back.
 
+## Disks
+
+The menu's *Disks* changes what is in the PC's drives while it runs, for a
+game that asks for the next disk or a program that wants its CD:
+
+- **Floppy (A:)**: `.img` or `.ima`, up to 2.88 MB.
+- **CD (D:)**: `.iso`, `.cue`, `.chd` or `.ins`. If D: is something else (a
+  second hard disk), the CD is the next free letter, which the menu shows.
+
+*Insert a Disk Image* lists the card's files (and the USB sticks');
+images that are in the game's ZIP or `.m3u` list, and those that were in
+before, are listed below it. *Eject* takes the disk out.
+
+What you put in stays in when the PC starts again, until another game or
+program is chosen (`floppy=` and `cd=` in `bmdos.cfg`). To start from a
+disk, or to use a hard disk image, run it instead: *Run a Game or Program*.
+
+## Profiles
+
+A profile is a PC of its own: what it runs, the disks in its drives, its
+gamepads and mouse speed, and all of the DOSBox Settings. So a 1980s game can
+have a slow PC with CGA, and a late one a fast PC with 64 MB, without
+changing settings each time. Video, sound, network and FujiNet are the same
+in all of them.
+
+*Profiles* in the menu (or the web UI's page) has:
+
+- **Switch to**: BMDOS reboots as that one, and starts it from then on. Save
+  your work in the PC first.
+- **New from the Settings Now**: a copy of the PC as it is, with a name of
+  its own. The PC goes on running as the new one.
+- **Rename This Profile** and **Delete a Profile**: its settings go, its
+  games and disk images stay.
+
+*Main* is always there; its settings are in `bmdos.cfg`, the others' in
+`profiles/<name>/bmdos.cfg`. Games' saves (`dos/saves`) go by the game's
+file name, so two profiles that run the same ZIP share its saves.
+
+## Screen captures
+
+**Shift+F12** saves the PC's screen as a PNG file in `screencaptures`, named
+after what is running: `000001-doom.png`. The web UI's *Take Screen Capture*
+does the same, and its *Screen Captures* page shows them. The file has the
+PC's own pixels, before scaling: 320x200 for a game that a monitor shows at
+4:3.
+
 ## The menu
 
 Press **F12** (or a gamepad's Home button, or Select and Start together):
@@ -55,6 +107,7 @@ Press **F12** (or a gamepad's Home button, or Select and Start together):
   switching it off and on, with the same game)
 - **DOSBox Pure's Menu and Keyboard**: DOSBox Pure's own on-screen menu
   (its start menu, its on-screen keyboard and its gamepad mapper)
+- **Disks**: what is in the floppy and CD drives (above)
 - **DOSBox Settings**: all of DOSBox Pure's settings, in its own
   categories, with its own descriptions: the emulated CPU's speed
   (*Emulated Performance*), the machine (SVGA, CGA, Hercules, Tandy), the
@@ -62,6 +115,7 @@ Press **F12** (or a gamepad's Home button, or Select and Start together):
   rest when the PC starts again (*Restart the PC*). They are kept in
   `bmdos.cfg` as `dosbox_pure_...=` lines.
 - **Gamepads**: what the first two gamepads are to the PC (below)
+- **Profiles**: more than one PC on the card (above)
 - **Video**, **Sound**, **Network**, **About**, **Reboot**, **Shut Down**
 
 The arrow keys move, Enter chooses, Esc goes back, F12 closes. A gamepad
@@ -69,7 +123,8 @@ works too: the D-pad moves, A chooses, B goes back.
 
 ## Keyboard, mouse and gamepads
 
-A USB keyboard is the PC's keyboard, every key but F12. A USB mouse is the
+A USB keyboard is the PC's keyboard, every key but F12 (and Shift+F12, a
+screen capture). A USB mouse is the
 PC's mouse (DOSBox Settings, Input, for its speed and how it moves).
 
 A USB gamepad (up to four) can be, in the menu's *Gamepads*:
@@ -94,6 +149,11 @@ The PC's picture keeps its shape (4:3, as a PC monitor's) whatever its
 resolution: 320x200, 640x400 text, 640x480, SVGA up to 1280x1024. The
 display runs at 60 Hz; DOSBox Pure fits the PC's frames to it (VGA's are
 70 Hz), as it does in RetroArch.
+
+*Video*, *Mode* chooses the display's mode: 1080p (the default) or 720p; on
+the Pi 4 B also composite, NTSC or PAL, from the 3.5 mm jack with HDMI
+unplugged. On the Pi 4 it is kept in `video.txt` and changes after a reboot;
+on the Pi 5, *Auto* is the display's own preferred resolution.
 
 On a display that can show it, the picture is in 32-bit colour; with the
 CRT effect (Video), in 16-bit.
@@ -143,18 +203,22 @@ The web UI has:
   the PC (as switching it off and on), **Reboot** BMDOS, **Shut Down**
   (the Pi halts; switch it off, then on again to restart; a Pi 400
   switches itself off, and its power key starts it again), and **Disable
-  Web UI** until the next reboot.
+  Web UI** until the next reboot. **Take Screen Capture** saves the PC's
+  screen, and *Disks* shows what is in the drives, to eject.
 - **Files**: browse the SD card and USB sticks (a button for each drive,
   while a stick is plugged in; reload the page after plugging one in);
   upload (or drag and drop) files into a folder, download, rename, delete,
   and create folders. Clicking a game's ZIP, a program or a disk image
-  **starts it**, as *Run a Game or Program* does. `cmdline.txt`,
-  `config.txt`, `bmdos.cfg` and `wpa_supplicant.conf` can be **edited** in
-  the browser; changes take effect after a reboot, and the previous
+  **starts it**, as *Run a Game or Program* does; a floppy or CD image's
+  *Actions* also put it in its drive. `cmdline.txt`, `config.txt`,
+  `video.txt`, `bmdos.cfg`, `wpa_supplicant.conf` and the profiles' settings
+  can be **edited** in the browser; changes take effect after a reboot, and the previous
   version is kept as `.bak`.
+- **Screen Captures**, **Profiles**: as above.
+- **Update**: BMDOS's releases, and installing one (below).
 
-Uploads can't overwrite `cmdline.txt`, `config.txt` or `wpa_supplicant.conf`
-(edit them instead), or anything in `firmware`. Everything else, including
+Uploads can't overwrite `cmdline.txt`, `config.txt`, `video.txt` or
+`wpa_supplicant.conf` (edit them instead), or anything in `firmware`. Everything else, including
 the kernels, can be replaced, so a new build of BMDOS can be uploaded and
 started with **Reboot**. A mistake in `cmdline.txt` or `config.txt` can stop
 the Pi starting, and then needs the card in a computer (the `.bak` copy
@@ -166,7 +230,16 @@ The web UI is open to anyone on your network. To protect it with a PIN, set
 
 The network also sets the Pi's clock, so files saved on the card get the
 right date and time, and DOS's clock is right. Set `timezone` to your
-offset from UTC in minutes, for example `timezone=600` for UTC+10.
+offset from UTC in minutes, for example `timezone=600` for UTC+10. *Sync
+Time Now* in the Network menu shows the time and asks for it again.
+
+## Updating BMDOS
+
+The web UI's *Update* page shows the newest release; download its zip and
+drop it on the page. BMDOS checks it, and at the next start lists what it
+would change and asks. Without a network, copy the zip to the top folder of
+the card as `bmdos-update.zip`. Files you changed are kept, and the
+replaced ones are in `backup`. See [UPDATER.md](UPDATER.md).
 
 ## FujiNet
 
@@ -248,11 +321,13 @@ is on starts the PC again without it.
 BMDOS's menu saves the options it changes to `bmdos.cfg`, one
 `name=value` per line, and those win over `cmdline.txt`. Either file can be
 edited from the web UI. DOSBox Pure's own settings are in `bmdos.cfg` too
-(the menu's DOSBox Settings).
+(the menu's DOSBox Settings). With a profile other than Main running, the
+settings that go with it are in its own `bmdos.cfg` (see Profiles).
 
 | Option              | Values                       | Default  | What it does |
 |---------------------|------------------------------|----------|--------------|
 | `content`           | a path                       | none     | What the PC runs (the menu's Run a Game or Program) |
+| `floppy`, `cd`      | a path                       | none     | The images in the floppy and CD drives (the menu's Disks) |
 | `pad1_type`, `pad2_type` | `auto`, `keyboard`, `joystick1`, `joystick2`, `gravis`, `thrustmaster`, `mouse`, `off` | `auto` | What the first and second gamepads are to the PC (Gamepads) |
 | `mouse_speed`       | percent                      | `100`    | The USB mouse's speed, before DOSBox Pure's own |
 | `aspect`            | number                       | `1.0`    | Multiplies the width of the picture |
@@ -290,8 +365,8 @@ the version, the display and sound set up, what the PC runs, devices
 coming and going, network status, and DOSBox Pure's own messages (which
 program runs, anything it didn't like). Every 10 seconds it notes how
 many frames were shown against the display's refresh, how much of the
-time DOSBox took, the Pi's CPU clock and temperature, and how full the
-sound buffer stayed. Choose where it goes with `enable_logging` in
+time DOSBox took, the Pi's CPU clock and temperature, how full the sound
+buffer stayed, and what was read from and written to the SD card. Choose where it goes with `enable_logging` in
 `cmdline.txt`:
 
 - **Off** (the default, also when `enable_logging` isn't set): no log.
@@ -319,7 +394,8 @@ choose something else.
 isn't plugged in). The PC starts with nothing; choose it again.
 
 **No picture**: uncomment `hdmi_safe=1` in `config.txt`. If that works, your
-display doesn't accept 1080p at 60 Hz; try another `hdmi_mode`.
+display doesn't accept 1080p at 60 Hz: on a Pi 4, set `hdmi_mode` in
+`video.txt` to 4 (720p).
 
 **No sound over HDMI**: try `hdmi_drive=2` in `config.txt`, or
 `audio_out=hdmi` in `cmdline.txt`. No music in a game: check its sound

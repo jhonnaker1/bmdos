@@ -1,5 +1,28 @@
 #!/bin/bash
 #
+# build_sdcard.sh
+#
+# BMC64 - A bare metal Commodore emulator for Raspberry Pi
+# Copyright (C) 2026 aminch <https://github.com/aminch>
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program.  If not, see <https://www.gnu.org/licenses/>.
+#
+# Modified for BMA800XL from BMC64's build_sdcard.sh: rewritten for
+# BMA800XL's boards, the PC tests and BMA800XL's SD card files.
+#
+# Modified for BMApple2, BMAtariST, BMNeXT and BMDOS.
+#
 # Builds everything and stages the files for the SD card's boot partition in
 # build/sdcard. Copy the contents of that folder to the root of a FAT32
 # formatted SD card.
@@ -15,8 +38,9 @@
 #
 # Several boards can be given, e.g. ./build_sdcard.sh pi4 pi5.
 #
-# The PC tests (tools/hostsim, tools/pi4kms, tools/pi4scaler) run first, and
-# the build stops if any of them fails. --skip-tests leaves them out.
+# The PC tests (tools/hostsim, tools/pi4kms, tools/pi4scaler,
+# tools/cardcache, tools/diskwrites, tools/update/test) run first, and the
+# build stops if any of them fails. --skip-tests leaves them out.
 #
 # Without --skip-patches each board is built from clean_all.sh. With it, the
 # third party libraries already built are kept and only the kernel is
@@ -34,6 +58,8 @@ BUILD_DIR="$SRC_DIR/build"
 STAGING_DIR="$BUILD_DIR/sdcard"
 # circle-stdlib's configure writes the board (RASPPI) into Circle's Config.mk.
 CIRCLE_CONFIG="$SRC_DIR/third_party/circle-stdlib/libs/circle/Config.mk"
+# The BMDOS Updater is built in (updater.cfg, see docs/BUILDING.md).
+UPDATER_KERNEL=$(python3 "$SRC_DIR/tools/update/updater_cfg.py" kernel)
 ALL_BOARDS=(pi4 pi5)
 BOARDS=()
 SKIP_PATCHES=0
@@ -126,6 +152,12 @@ then
     run_tests "$SRC_DIR/tools/hostsim/run_tests.sh"
     run_tests "$SRC_DIR/tools/pi4kms/run_tests.sh"
     run_tests "$SRC_DIR/tools/pi4scaler/run_tests.sh"
+    run_tests "$SRC_DIR/tools/cardcache/run_tests.sh"
+    run_tests "$SRC_DIR/tools/diskwrites/run_tests.sh"
+    if [ "$UPDATER_KERNEL" = "yes" ]
+    then
+        run_tests python3 "$SRC_DIR/tools/update/test/run_tests.py"
+    fi
 fi
 
 # The SD card is staged once; each board's build adds its kernel.
@@ -140,7 +172,8 @@ then
     echo "Wi-Fi firmware could not be fetched (it is cached once it has been)." >&2
     exit 1
 fi
-cp "$SRC_DIR/sdcard/config.txt" "$SRC_DIR/sdcard/cmdline.txt" \
+cp "$SRC_DIR/sdcard/config.txt" "$SRC_DIR/sdcard/video.txt" \
+   "$SRC_DIR/sdcard/cmdline.txt" \
    "$SRC_DIR/sdcard/wpa_supplicant.conf.example" "$STAGING_DIR/"
 cp "$SRC_DIR/LICENSE" "$STAGING_DIR/LICENSE.txt"
 # The notices and licences of other projects' code in the kernels
@@ -186,6 +219,29 @@ do
         echo "Expected kernel was not created: $kernel" >&2
         exit 1
     fi
+    # Circle halts at start, without a word, if the kernel (its BSS
+    # included) ends past KERNEL_MAX_SIZE (make_all.sh's --kernel-max-size):
+    # BMApple2 0.4.2 and earlier did, on every Pi. From BMApple2.
+    if [ "$board" = "pi4" ] || [ "$board" = "pi5" ]
+    then
+        export BMDOS_AARCH=64
+        nm_tool=aarch64-none-elf-nm
+        start=0x80000
+    else
+        export BMDOS_AARCH=32
+        nm_tool=arm-none-eabi-nm
+        start=0x8000
+    fi
+    command -v "$nm_tool" >/dev/null 2>&1 || source "$SRC_DIR/get_gnu_toolchain.sh"
+    elf=$SRC_DIR/${kernel%.img}.elf
+    max=$(sed -n 's/.*-DKERNEL_MAX_SIZE=\(0x[0-9A-Fa-f]*\).*/\1/p' "$SRC_DIR/third_party/circle-stdlib/Config.mk" | head -1)
+    end=$("$nm_tool" "$elf" | awk '$3 == "_end" {print $1}')
+    if [ -z "$max" ] || [ -z "$end" ] || [ $(( 0x$end - start )) -gt $(( max )) ]
+    then
+        echo "$kernel is too big for KERNEL_MAX_SIZE (${max:-unknown}): raise --kernel-max-size in make_all.sh" >&2
+        exit 1
+    fi
+    echo "$kernel: $(( (0x$end - start) / 1048576 )) MB of $(( max / 1048576 )) MB"
     cp "$SRC_DIR/$kernel" "$STAGING_DIR/"
     if [ "$board" = "pi4" ]
     then
@@ -194,6 +250,18 @@ do
         cp "$SRC_DIR/third_party/circle-stdlib/libs/circle/boot/armstub8-rpi4.bin" "$STAGING_DIR/"
     fi
 done
+
+# The updater's manifest, as a release has: this version's files plus every
+# earlier release's (release/manifest_history.txt), which is left alone.
+# GitHub's jobs, which build one board each, make it again once the boards'
+# files are together (.github/workflows).
+if [ "$UPDATER_KERNEL" = "yes" ] &&
+   ! python3 "$SRC_DIR/tools/update/gen_update_manifest.py" release \
+       --stage "$STAGING_DIR" --version "v$("$SRC_DIR/tools/version.sh" --semver)"
+then
+    echo "BUILD FAILED: could not create bmdos-manifest.txt." >&2
+    exit 1
+fi
 
 if ! "$SRC_DIR/check_release_files.sh" "$STAGING_DIR"
 then

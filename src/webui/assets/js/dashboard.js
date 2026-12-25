@@ -1,9 +1,36 @@
+//
+// dashboard.js
+//
+// BMC64 - A bare metal Commodore emulator for Raspberry Pi
+// Copyright (C) 2026 aminch <https://github.com/aminch>
+//
+// This program is free software: you can redistribute it and/or modify
+// it under the terms of the GNU General Public License as published by
+// the Free Software Foundation, either version 3 of the License, or
+// (at your option) any later version.
+//
+// This program is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+// GNU General Public License for more details.
+//
+// You should have received a copy of the GNU General Public License
+// along with this program.  If not, see <https://www.gnu.org/licenses/>.
+//
+// Modified for BMA800XL from BMC64's src/webui/assets/js/dashboard.js:
+// BMA800XL's name and version, without profiles; a storage bar for each
+// USB stick.
+//
+// Modified for BMApple2, BMAtariST, BMNeXT and BMDOS.
+//
 // Dashboard view and the Pi/system controls: status polling, hardware and
 // storage meters, and the reboot / shut down / restart / disable-web-UI
 // actions.
+//
 
 import { $, fmtUptime, fmtKB } from "./util.js";
 import * as api from "./api.js";
+import { refreshDisks } from "./media.js";
 import { machineDisplayName, machineShortName, setMachine } from "./machine.js";
 
 // ---- status polling (polite: back off on failure, pause when hidden) ----
@@ -108,6 +135,8 @@ async function pollStatus() {
     $("i-ver").textContent = s.version
       ? "BMDOS " + s.version + (s.git ? " (" + s.git + ")" : "") : "—";
     $("i-uptime").textContent = fmtUptime(s.uptime_secs);
+    // The menu changes disks too, and a USB stick pulled out takes its own.
+    if (!$("view-dashboard").hidden) refreshDisks();
 
     if (rebooting) {
       rebooting = false;
@@ -265,12 +294,33 @@ async function disableWebUi() {
     "reboot unless disabled in the Network menu.";
 }
 
+async function takeScreenCapture() {
+  const button = $("qa-capture");
+  const message = $("action-msg");
+  button.disabled = true;
+  message.className = "msg";
+  message.textContent = "Taking screen capture…";
+  try {
+    const name = await api.takeScreenCapture();
+    const link = document.createElement("a");
+    link.href = "#/screen-captures";
+    link.textContent = "Screen Captures";
+    message.replaceChildren("Saved " + name + ". View ", link, ".");
+  } catch (e) {
+    message.className = "msg err";
+    message.textContent = "Screen capture failed — " + e.message;
+  } finally {
+    button.disabled = false;
+  }
+}
+
 export function initDashboard() {
   $("qa-reboot").addEventListener("click", doReboot);
   $("nav-reboot").addEventListener("click", doReboot);
   $("qa-shutdown").addEventListener("click", doShutdown);
   $("nav-shutdown").addEventListener("click", doShutdown);
   $("qa-reset").addEventListener("click", doHardReset);
+  $("qa-capture").addEventListener("click", takeScreenCapture);
   $("qa-disable").addEventListener("click", disableWebUi);
 
   document.addEventListener("visibilitychange", () => {

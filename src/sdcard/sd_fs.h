@@ -1,3 +1,24 @@
+//
+// BMC64 - A bare metal Commodore emulator for Raspberry Pi
+// Copyright (C) 2026 aminch <https://github.com/aminch>
+//
+// This program is free software: you can redistribute it and/or modify
+// it under the terms of the GNU General Public License as published by
+// the Free Software Foundation, either version 3 of the License, or
+// (at your option) any later version.
+//
+// This program is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+// GNU General Public License for more details.
+//
+// You should have received a copy of the GNU General Public License
+// along with this program.  If not, see <https://www.gnu.org/licenses/>.
+//
+// From BMC64's src/sdcard/sd_fs.h, unchanged.
+//
+// Modified for BMApple2, BMAtariST, BMNeXT and BMDOS.
+//
 // File access on the SD card, for the code from BMC64: the web UI, the log
 // file and the Wi-Fi checks. Paths are absolute on the card
 // ("/bmdos.cfg"); the card's volume is added here. A path that names its
@@ -9,6 +30,7 @@
 // same on both.
 //
 // The emulators' stdio (fopen etc.) doesn't use this; it is new_io.cpp.
+//
 
 #ifndef BMC64_SD_FS_H
 #define BMC64_SD_FS_H
@@ -43,7 +65,7 @@ typedef struct {
 // outside ASCII).
 typedef struct {
   char name[SD_MAX_NAME_LEN + 1];
-  uint32_t size;
+  uint64_t size;  // exFAT's files can be 4 GB and more
   int is_dir;
   sd_time mtime;
 } sd_info;
@@ -62,7 +84,7 @@ sd_file *sd_open(const char *path, int mode);
 int sd_read(sd_file *f, void *buf, unsigned len, unsigned *got);
 int sd_write(sd_file *f, const void *buf, unsigned len);
 int sd_seek(sd_file *f, uint32_t pos);
-uint32_t sd_size(sd_file *f);
+uint64_t sd_size(sd_file *f);
 // Pushes what has been written so far to the card.
 int sd_sync(sd_file *f);
 // Returns 0 when everything written reached the card.
@@ -99,7 +121,7 @@ int sd_path_space_kb(const char *path, uint32_t *total_kb, uint32_t *free_kb);
 // ---- Shorter forms (sd_fs_file.c) ----
 
 // Returns 0 if the path exists; size and is_dir are optional.
-int sd_stat(const char *path, uint32_t *size, int *is_dir);
+int sd_stat(const char *path, uint64_t *size, int *is_dir);
 
 // Like sd_list_info, with just the name.
 typedef int (*sd_dir_cb)(void *ctx, const char *name, int is_dir);

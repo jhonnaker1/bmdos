@@ -3,8 +3,8 @@
  *
  * F12, a gamepad's Home button or Select+Start open it. What the PC runs
  * (a game's ZIP, a program, a disk image, chosen from the card or a USB
- * stick), DOSBox Pure's own settings, and BMDOS's (video, sound, network,
- * power). DOSBox Pure has its own menu as well, in the picture: its start
+ * stick), the disks in its drives, DOSBox Pure's own settings, profiles, and
+ * BMDOS's settings (video, sound, network, power). DOSBox Pure has its own menu as well, in the picture: its start
  * menu, which lists the programs in a ZIP and boots a disk image, and its
  * on-screen keyboard and gamepad mapper (on the gamepad's L3/R3 or Select,
  * or Ctrl+Home on the keyboard).
@@ -15,7 +15,8 @@
  * setting's description says). BMDOS's are kept in bmdos.cfg, as the
  * core's are.
  *
- * From BMCoco's, BMApple2's, BMAtariST's and BMNeXT's menu.c.
+ * From BMCoco's, BMApple2's, BMAtariST's and BMNeXT's menu.c; the profiles,
+ * video mode and clock from BMTRS80's.
  *
  * This file is part of BMDOS, a bare metal MS-DOS PC emulator for the
  * Raspberry Pi. See LICENSE for licensing details.
@@ -30,7 +31,10 @@
 
 #include "../host.h"
 #include "bmdos.h"
+#include "media.h"
 #include "osd.h"
+#include "profiles.h"
+#include "videomode.h"
 
 #ifndef BMDOS_VERSION
 #define BMDOS_VERSION "dev"
@@ -119,6 +123,81 @@ static void choose_content(void)
 		return;
 	bmdos_load_content(path);
 	leave_menu = TRUE;
+}
+
+/* ---- Disks ---------------------------------------------------------------- */
+
+/* What to put in DRIVE, as the PC runs: an image from the card or a USB
+   stick, or one DOSBox Pure knows (the content's other CDs and floppies). */
+static void drive_menu(int drive)
+{
+	enum { MAX_KNOWN = 40, D_FILE = 1000, D_EJECT };
+	static char disk_dir[256];
+	int sel = 0;
+	for (;;) {
+		struct osd_item items[MAX_KNOWN + 5];
+		unsigned index[MAX_KNOWN];
+		struct bmdos_drive d;
+		const char *name;
+		char title[40], why[120], path[600];
+		int n = 0, k, chosen, ok;
+		bmdos_media_get(drive, &d);
+		snprintf(title, sizeof title, "%s", d.name);
+		items[n++] = (struct osd_item){d.image != NULL ? d.image : "(empty)", NULL,
+		                               OSD_ITEM_LABEL, -1};
+		items[n++] = (struct osd_item){"Insert a Disk Image", NULL, OSD_ITEM_SUBMENU, D_FILE};
+		if (d.image != NULL)
+			items[n++] = (struct osd_item){"Eject", NULL, 0, D_EJECT};
+		for (k = 0; k < MAX_KNOWN && bmdos_media_known(drive, k, &name, &index[k]); k++) {
+			if (k == 0)
+				items[n++] = (struct osd_item){"Or one the PC came with, or had in before:",
+				                               NULL, OSD_ITEM_LABEL, -1};
+			items[n++] = (struct osd_item){name, NULL, 0, k};
+		}
+		chosen = osd_menu(title, items, n, &sel);
+		if (chosen < 0 || osd_closing())
+			return;
+		if (chosen == D_FILE) {
+			if (disk_dir[0] == '\0')
+				bmdos_card_path(disk_dir, sizeof disk_dir, "dos", "");
+			if (!osd_browse(title, disk_dir, sizeof disk_dir,
+			                drive == MEDIA_FLOPPY ? bmdos_floppy_exts : bmdos_cd_exts,
+			                path, sizeof path))
+				continue;
+			ok = bmdos_media_insert(drive, path, why, sizeof why);
+		} else if (chosen == D_EJECT) {
+			ok = bmdos_media_eject(drive, why, sizeof why);
+		} else {
+			ok = bmdos_media_insert_known(drive, index[chosen], why, sizeof why);
+		}
+		if (ok)
+			return;
+		osd_message(why, TRUE);
+	}
+}
+
+static void disks_menu(void)
+{
+	int sel = 0;
+	for (;;) {
+		struct bmdos_drive floppy, cd;
+		int chosen;
+		bmdos_media_get(MEDIA_FLOPPY, &floppy);
+		bmdos_media_get(MEDIA_CD, &cd);
+		struct osd_item items[] = {
+			{floppy.name, floppy.image != NULL ? floppy.image : "(empty)", OSD_ITEM_SUBMENU,
+			 MEDIA_FLOPPY},
+			{cd.name, cd.image != NULL ? cd.image : "(empty)", OSD_ITEM_SUBMENU, MEDIA_CD},
+			{"", NULL, OSD_ITEM_LABEL, -1},
+			{"The PC goes on running. The disks stay in when it starts", NULL, OSD_ITEM_LABEL, -1},
+			{"again, until another game or program is chosen. To start", NULL, OSD_ITEM_LABEL, -1},
+			{"from a disk, or a hard disk image: Run a Game or Program.", NULL, OSD_ITEM_LABEL, -1},
+		};
+		chosen = osd_menu("Disks", items, sizeof items / sizeof items[0], &sel);
+		if (chosen < 0 || osd_closing())
+			return;
+		drive_menu(chosen);
+	}
 }
 
 /* ---- DOSBox Pure's settings ---------------------------------------------- */
@@ -272,24 +351,51 @@ static void choose_screen_size(void)
 	bmdos_video_settings_changed();
 }
 
+/* The Pi 4: the firmware sets the mode as it boots (videomode.c).
+   Returns TRUE if it is rebooting. */
+static int video_mode_menu(void)
+{
+	char why[64];
+	int i;
+	if (bmdos_video_mode_legacy()
+	    && !osd_confirm("Video Mode", "Your config.txt sets the display's mode itself. "
+	                    "Move it to video.txt, for this menu to change?"))
+		return FALSE;
+	i = osd_choose("Video Mode", bmdos_video_modes(), bmdos_video_mode());
+	if (i < 0)
+		return FALSE;
+	if (!bmdos_set_video_mode(i, why, sizeof why)) {
+		osd_message(why, TRUE);
+		return FALSE;
+	}
+	if (!bmdos_video_mode_waits())
+		return FALSE;
+	if (!osd_confirm("Video Mode", "The display changes to this mode after a reboot. "
+	                 "Reboot now?"))
+		return FALSE;
+	power(0);
+	return TRUE;
+}
+
 static void video_menu(void)
 {
 	enum { V_SIZE, V_RESOLUTION, V_SHADER, V_CURVATURE, V_SMOOTH };
 	/* The Pi 5 only: its firmware ignores hdmi_mode (from BMA800XL). */
 	static const char *const resolutions[] = {"auto", "1920x1080", "1280x720", NULL};
 	static const char *const resolution_names[] = {"Auto", "1920x1080", "1280x720", NULL};
+	const char *const *modes = bmdos_video_modes();
 	int sel = 0;
 	for (;;) {
 		const char *res = host_option("resolution", "auto");
 		int res_index = 0, n_items, k;
-		char size_text[8];
+		char size_text[8], mode_text[40];
 		snprintf(size_text, sizeof size_text, "%d%%", screen_size());
 		for (k = 0; resolutions[k] != NULL; k++)
 			if (strcmp(res, resolutions[k]) == 0)
 				res_index = k;
 		struct osd_item items[] = {
 			{"Screen Size", size_text, OSD_ITEM_SUBMENU, V_SIZE},
-			{"Resolution", resolution_names[res_index], OSD_ITEM_SUBMENU, V_RESOLUTION},
+			{"Mode", mode_text, OSD_ITEM_SUBMENU, V_RESOLUTION},
 			{"CRT Effect (reboot)", NULL, check(setting_on("crt_shader", FALSE)), V_SHADER},
 			{"CRT Curvature (reboot)", NULL, check(setting_on("crt_curvature", FALSE)), V_CURVATURE},
 			{"Smooth Scaling (reboot)", NULL, check(setting_on("smooth", FALSE)), V_SMOOTH},
@@ -300,8 +406,15 @@ static void video_menu(void)
 		};
 		int chosen, i;
 		n_items = sizeof(items) / sizeof(items[0]);
-		if (!host_display_resolution_choice()) {
-			/* Resolution is only for the Pi 5 (with video_driver=kms). */
+		if (modes != NULL) {
+			int mode = bmdos_video_mode();
+			snprintf(mode_text, sizeof mode_text, "%s%s", mode >= 0 ? modes[mode] : "Other",
+			         bmdos_video_mode_waits() ? " (reboot)" : "");
+		} else {
+			snprintf(mode_text, sizeof mode_text, "%s", resolution_names[res_index]);
+		}
+		if (modes == NULL && !(host_display_caps() & HOST_DISPLAY_SIZE)) {
+			/* The Pi 5 without video_driver=kms: it can't be chosen. */
 			for (k = 1; k < n_items - 1; k++)
 				items[k] = items[k + 1];
 			n_items--;
@@ -312,7 +425,12 @@ static void video_menu(void)
 			choose_screen_size();
 			break;
 		case V_RESOLUTION:
-			i = osd_choose("Resolution", resolution_names, res_index);
+			if (modes != NULL) {
+				if (video_mode_menu())
+					return;
+				break;
+			}
+			i = osd_choose("Video Mode", resolution_names, res_index);
 			if (i >= 0 && i != res_index) {
 				save_setting("resolution", resolutions[i]);
 				bmdos_display_mode_changed();
@@ -528,10 +646,51 @@ static int scan_wifi(void)
 	return aps[chosen].secure && wifi_psk[0] == '\0' ? 2 : 1;
 }
 
+/* The network clock's line in the Network menu (from BMA800XL). */
+static char clock_text[40];
+static double next_clock_check;
+
+static int clock_changed(void)
+{
+	char text[sizeof clock_text];
+	enum host_clock_state state;
+	unsigned retry;
+	int minute;
+	if (host_time() < next_clock_check)
+		return FALSE;
+	next_clock_check = host_time() + 0.5;
+	state = host_clock_status(&minute, &retry);
+	if (minute >= 0)
+		snprintf(text, sizeof text, "%02d:%02d%s", minute / 60, minute % 60,
+		         state == HOST_CLOCK_SYNCING ? " (syncing...)" : "");
+	else if (state == HOST_CLOCK_SYNCING)
+		strcpy(text, "Syncing...");
+	else if (state == HOST_CLOCK_IDLE && retry > 0)
+		snprintf(text, sizeof text, "Not set (retry in %u min)", (retry + 59) / 60);
+	else
+		strcpy(text, "Not set");
+	if (strcmp(text, clock_text) == 0)
+		return FALSE;
+	strcpy(clock_text, text);
+	return TRUE;
+}
+
+static void sync_clock(void)
+{
+	unsigned retry;
+	int minute;
+	switch (host_clock_status(&minute, &retry)) {
+	case HOST_CLOCK_IDLE: host_clock_sync(); break;
+	case HOST_CLOCK_OFF: osd_message("Networking is off.", TRUE); break;
+	case HOST_CLOCK_WAITING: osd_message("Waiting for the network.", TRUE); break;
+	case HOST_CLOCK_SYNCING: break;   /* the menu says so */
+	}
+}
+
 static void network_menu(void)
 {
 	enum { N_DEVICE, N_SCAN, N_SSID, N_PASSWORD, N_COUNTRY, N_WEBUI, N_PIN, N_TIMEZONE,
-	       N_FUJINET, N_FUJINET_HOST, N_FUJINET_COM, N_REBOOT };
+	       N_SYNC, N_FUJINET, N_FUJINET_HOST, N_FUJINET_COM, N_REBOOT };
 	static const char *const devices[] = {"off", "ethernet", "wifi", NULL};
 	static const char *const device_names[] = {"Off", "Ethernet", "Wi-Fi", NULL};
 	int sel = 2;
@@ -564,6 +723,7 @@ static void network_menu(void)
 				{"Web UI", NULL, check(setting_on("webui", TRUE)), N_WEBUI},
 				{"Web UI PIN", pin[0] ? pin : "(none)", OSD_ITEM_SUBMENU, N_PIN},
 				{"Time Zone", tz, OSD_ITEM_SUBMENU, N_TIMEZONE},
+				{"Sync Time Now", clock_text, 0, N_SYNC},
 				{"FujiNet (FujiNet-PC)", NULL, check(setting_on("fujinet", FALSE)), N_FUJINET},
 				{"FujiNet-PC's Address", fn_host[0] ? fn_host : "(none)", OSD_ITEM_SUBMENU, N_FUJINET_HOST},
 				{"FujiNet's Port", com, OSD_ITEM_SUBMENU, N_FUJINET_COM},
@@ -572,7 +732,11 @@ static void network_menu(void)
 				{"Changes apply after a reboot.", NULL, OSD_ITEM_LABEL, -1},
 				{"Reboot Now", NULL, 0, N_REBOOT},
 			};
+			next_clock_check = 0.0;
+			clock_changed();
+			osd_menu_watch(clock_changed);
 			chosen = osd_menu("Network", items, sizeof(items) / sizeof(items[0]), &sel);
+			osd_menu_watch(NULL);
 		}
 		switch (chosen) {
 		case N_DEVICE:
@@ -632,6 +796,9 @@ static void network_menu(void)
 			}
 			break;
 		}
+		case N_SYNC:
+			sync_clock();
+			break;
 		case N_FUJINET:
 			save_setting("fujinet", setting_on("fujinet", FALSE) ? "0" : "1");
 			reboot_needed = TRUE;
@@ -698,12 +865,104 @@ static void offer_reboot(void)
 		power(0);
 }
 
+/* ---- Profiles -------------------------------------------------------------- */
+
+/* Chooses a profile: with OTHERS, not Main nor the one running (those can't
+   be deleted). Returns FALSE for none. */
+static int choose_profile(const char *title, int others, struct bmdos_profile *chosen)
+{
+	static struct bmdos_profile list[PROFILES_MAX];
+	struct osd_item items[PROFILES_MAX];
+	const char *running = bmdos_profile_running()->id;
+	int n_all = bmdos_profiles_list(list), n = 0, sel = 0, i;
+	for (i = 0; i < n_all; i++) {
+		int is_running = strcmp(list[i].id, running) == 0;
+		if (others && (is_running || strcmp(list[i].id, PROFILE_MAIN) == 0))
+			continue;
+		if (is_running)
+			sel = n;
+		items[n++] = (struct osd_item) {list[i].name, is_running ? "running" : NULL, 0, i};
+	}
+	i = osd_menu(title, items, n, &sel);
+	if (i < 0)
+		return FALSE;
+	*chosen = list[i];
+	return TRUE;
+}
+
+static void profiles_menu(void)
+{
+	enum { P_SWITCH, P_NEW, P_RENAME, P_DELETE };
+	int sel = 0;
+	for (;;) {
+		static struct bmdos_profile list[PROFILES_MAX];
+		const struct bmdos_profile *running = bmdos_profile_running();
+		int is_main = strcmp(running->id, PROFILE_MAIN) == 0;
+		int can_delete = bmdos_profiles_list(list) > (is_main ? 1 : 2);
+		struct osd_item items[] = {
+			{"Switch to (reboot)", running->name, OSD_ITEM_SUBMENU, P_SWITCH},
+			{"New from the Settings Now", NULL, OSD_ITEM_SUBMENU, P_NEW},
+			{"Rename This Profile", NULL, is_main ? OSD_ITEM_LABEL : OSD_ITEM_SUBMENU, P_RENAME},
+			{"Delete a Profile", NULL, can_delete ? OSD_ITEM_SUBMENU : OSD_ITEM_LABEL, P_DELETE},
+			{"", NULL, OSD_ITEM_LABEL, -1},
+			{"Each is a PC of its own: what it runs, its disks, gamepads", NULL, OSD_ITEM_LABEL, -1},
+			{"and mouse speed, and all of the DOSBox Settings. The rest", NULL, OSD_ITEM_LABEL, -1},
+			{"(video, sound, network) is the same in all.", NULL, OSD_ITEM_LABEL, -1},
+		};
+		struct bmdos_profile p;
+		char name[PROFILE_NAME_MAX + 1], text[160], why[120];
+		int ok = TRUE;
+		switch (osd_menu("Profiles", items, sizeof items / sizeof items[0], &sel)) {
+		case P_SWITCH:
+			if (!choose_profile("Switch to", FALSE, &p) || strcmp(p.id, running->id) == 0)
+				break;
+			snprintf(text, sizeof text, "Reboot as %s? Save your work in the PC first.", p.name);
+			if (!osd_confirm("Switch Profile", text))
+				break;
+			ok = bmdos_profile_switch(p.id, why, sizeof why);
+			if (ok) {
+				power(0);
+				return;
+			}
+			break;
+		case P_NEW:
+			name[0] = '\0';
+			if (osd_edit("Name of the New Profile", name, sizeof name, FALSE) && name[0]) {
+				ok = bmdos_profile_create(name, why, sizeof why);
+				if (ok) {
+					snprintf(text, sizeof text, "The PC now runs as %s.", name);
+					osd_message(text, TRUE);
+				}
+			}
+			break;
+		case P_RENAME:
+			snprintf(name, sizeof name, "%s", running->name);
+			if (osd_edit("Profile Name", name, sizeof name, FALSE) && name[0])
+				ok = bmdos_profile_rename(running->id, name, why, sizeof why);
+			break;
+		case P_DELETE:
+			if (!choose_profile("Delete a Profile", TRUE, &p))
+				break;
+			snprintf(text, sizeof text, "Delete %s? Its games and disk images are kept.", p.name);
+			if (osd_confirm("Delete Profile", text))
+				ok = bmdos_profile_delete(p.id, why, sizeof why);
+			break;
+		default:
+			return;
+		}
+		if (!ok)
+			osd_message(why, TRUE);
+		if (osd_closing())
+			return;
+	}
+}
+
 /* ---- Main menu ---------------------------------------------------------------- */
 
 void bmdos_menu(void)
 {
-	enum { M_RUN, M_EJECT, M_RESTART, M_COREMENU, M_DOSBOX, M_PADS, M_VIDEO, M_SOUND, M_NETWORK, M_ABOUT,
-	       M_REBOOT, M_OFF };
+	enum { M_RUN, M_EJECT, M_RESTART, M_COREMENU, M_DISKS, M_DOSBOX, M_PADS, M_PROFILES, M_VIDEO, M_SOUND, M_NETWORK,
+	       M_ABOUT, M_REBOOT, M_OFF };
 	static int sel = 0;
 	char title[48], running[OSD_COLS + 1];
 
@@ -718,9 +977,11 @@ void bmdos_menu(void)
 			{"Run Nothing (DOSBox Pure's Menu)", NULL, 0, M_EJECT},
 			{"Restart the PC", NULL, 0, M_RESTART},
 			{"DOSBox Pure's Menu and Keyboard", NULL, 0, M_COREMENU},
+			{"Disks", NULL, OSD_ITEM_SUBMENU, M_DISKS},
 			{"", NULL, OSD_ITEM_LABEL, -1},
 			{"DOSBox Settings", NULL, OSD_ITEM_SUBMENU, M_DOSBOX},
 			{"Gamepads", NULL, OSD_ITEM_SUBMENU, M_PADS},
+			{"Profiles", bmdos_profile_running()->name, OSD_ITEM_SUBMENU, M_PROFILES},
 			{"Video", NULL, OSD_ITEM_SUBMENU, M_VIDEO},
 			{"Sound", NULL, OSD_ITEM_SUBMENU, M_SOUND},
 			{"Network", NULL, OSD_ITEM_SUBMENU, M_NETWORK},
@@ -750,8 +1011,10 @@ void bmdos_menu(void)
 			bmdos_open_core_menu();
 			leave_menu = TRUE;
 			break;
+		case M_DISKS: disks_menu(); break;
 		case M_DOSBOX: dosbox_menu(); break;
 		case M_PADS: gamepads_menu(); break;
+		case M_PROFILES: profiles_menu(); break;
 		case M_VIDEO: video_menu(); break;
 		case M_SOUND: sound_menu(); break;
 		case M_NETWORK: network_menu(); break;

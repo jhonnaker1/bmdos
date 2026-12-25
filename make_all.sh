@@ -1,5 +1,29 @@
 #!/bin/bash
 #
+# make_all.sh
+#
+# BMC64 - A bare metal Commodore emulator for Raspberry Pi
+# Copyright (C) 2019 Randy Rossi <randy.rossi@gmail.com>
+# Copyright (C) 2026 aminch <https://github.com/aminch>
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program.  If not, see <https://www.gnu.org/licenses/>.
+#
+# Modified for BMA800XL from BMC64's make_all.sh: rewritten for BMA800XL's
+# boards, its patches and the atari800 library.
+#
+# Modified for BMApple2, BMAtariST, BMNeXT and BMDOS.
+#
 # Builds the third party libraries (circle-stdlib: Circle and newlib, and the
 # Circle addons) and then the BMDOS kernel for one board:
 #
@@ -112,6 +136,18 @@ fi
 
 source "$SRC_DIR/get_gnu_toolchain.sh"
 
+# Record any newly published release in the updater's history, so it is
+# committed before the next release is built (see
+# tools/update/GEN_UPDATE_MANIFEST.md). Skipped on GitHub's builds, which
+# must use exactly the committed history. Without a network the build goes
+# on.
+if [ -z "${GITHUB_ACTIONS:-}" ] &&
+   [ "$(python3 "$SRC_DIR/tools/update/updater_cfg.py" kernel)" = "yes" ] &&
+   ! python3 "$SRC_DIR/tools/update/gen_update_manifest.py" sync
+then
+    echo "WARNING: the updater's release history could not be brought up to date (no network?)." >&2
+fi
+
 # On macOS, circle-stdlib's configure needs a newer bash and GNU getopt
 # than the system's: brew install bash gnu-getopt
 if [ "$(uname -s)" = "Darwin" ]
@@ -131,10 +167,12 @@ then
     nproc() { sysctl -n hw.ncpu; }
 fi
 
-if [ ! -f "$CIRCLE_HOME/Rules.mk" ] || [ ! -f "$SRC_DIR/third_party/dosbox-pure/dosbox_pure_libretro.cpp" ]
+if [ ! -f "$CIRCLE_HOME/Rules.mk" ] ||
+   [ ! -f "$SRC_DIR/third_party/dosbox-pure/dosbox_pure_libretro.cpp" ] ||
+   [ ! -f "$SRC_DIR/third_party/zlib/zlib.h" ]
 then
     echo "Fetching submodules..."
-    git -C "$SRC_DIR" submodule update --init third_party/dosbox-pure third_party/circle-stdlib
+    git -C "$SRC_DIR" submodule update --init third_party/dosbox-pure third_party/zlib third_party/circle-stdlib
     git -C "$CIRCLE_STDLIB" submodule update --init libs/circle libs/circle-newlib
     git -C "$CIRCLE_HOME" submodule update --init addon/wlan/hostap
 fi

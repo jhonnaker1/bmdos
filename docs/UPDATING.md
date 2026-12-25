@@ -59,7 +59,11 @@ to Circle and circle-newlib before building (see its README):
   (from BMC64)
 - `circle_jit_exec_patch.diff` leaves the heap executable, for DOSBox's
   dynamic recompiler (from BMAmiga)
-- the FatFs, newlib and TCP patches the rest of the family has
+- `circle_dma_cyclic`, `circle_timer_tick`, `circle_usb_idle_device`,
+  `circle_usb_xhci_transfer` and `circle_property_tags_lock` are fixes in
+  Circle's develop branch, and `newlib_file_times` is in circle-newlib:
+  they can go when Circle is updated
+- the other FatFs, newlib and TCP patches the rest of the family has
 
 To update, move the submodule to a new circle-stdlib release, run
 `git submodule update --init --recursive`, then `./build_sdcard.sh`. If a

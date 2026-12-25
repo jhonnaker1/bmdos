@@ -1,4 +1,28 @@
 #!/usr/bin/env python3
+#
+# gen_webui_assets.py
+#
+# BMC64 - A bare metal Commodore emulator for Raspberry Pi
+# Copyright (C) 2026 aminch <https://github.com/aminch>
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program.  If not, see <https://www.gnu.org/licenses/>.
+#
+# Modified for BMA800XL from BMC64's tools/gen_webui_assets.py: its name.
+#
+# Modified for BMApple2, BMAtariST, BMNeXT and BMDOS.
+#
+
 """Embed the web UI static assets into a C source file (from BMC64).
 
 Reads every file under src/webui/assets/ (including subfolders such as js/)
@@ -11,6 +35,7 @@ The generated file is checked in so a normal build needs no extra tooling.
 """
 
 import os
+import subprocess
 import sys
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -48,6 +73,15 @@ def list_assets():
 def main():
     if not os.path.isdir(ASSET_DIR):
         sys.exit("asset directory not found: " + ASSET_DIR)
+
+    # The Update page's settings (from updater.cfg) and its built-in list of
+    # official releases (from release/release_digests.txt) are generated;
+    # refresh them before embedding the assets.
+    update_tools = os.path.join(REPO_ROOT, "tools", "update")
+    subprocess.run([sys.executable, os.path.join(update_tools, "updater_cfg.py"),
+                    "webui-js"], check=True)
+    subprocess.run([sys.executable, os.path.join(update_tools, "gen_update_manifest.py"),
+                    "webui"], check=True)
 
     files = list_assets()
     if not files:

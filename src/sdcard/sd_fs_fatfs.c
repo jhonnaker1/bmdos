@@ -1,9 +1,33 @@
+//
+// sd_fs_fatfs.c
+//
+// BMC64 - A bare metal Commodore emulator for Raspberry Pi
+// Copyright (C) 2026 aminch <https://github.com/aminch>
+//
+// This program is free software: you can redistribute it and/or modify
+// it under the terms of the GNU General Public License as published by
+// the Free Software Foundation, either version 3 of the License, or
+// (at your option) any later version.
+//
+// This program is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+// GNU General Public License for more details.
+//
+// You should have received a copy of the GNU General Public License
+// along with this program.  If not, see <https://www.gnu.org/licenses/>.
+//
+// From BMC64's src/sdcard/sd_fs_fatfs.c, unchanged.
+//
+// Modified for BMApple2, BMAtariST, BMNeXT and BMDOS.
+//
 // sd_fs.h on FatFs. FatFs is built with FF_FS_REENTRANT, so these calls
 // are safe from the emulator core while the web UI uses the card on core 0.
 //
 // FatFs is used directly rather than stdio: new_io.cpp reads a whole file
 // into RAM on its first seek, which would load the ~29 MB update zip, and
 // it can't create or delete folders.
+//
 
 #include "sd_fs.h"
 
@@ -57,7 +81,7 @@ static int result(FRESULT fr) {
 
 static void to_info(const FILINFO *fi, sd_info *info) {
   snprintf(info->name, sizeof(info->name), "%s", fi->fname);
-  info->size = (uint32_t)fi->fsize;
+  info->size = fi->fsize;
   info->is_dir = (fi->fattrib & AM_DIR) != 0;
   memset(&info->mtime, 0, sizeof(info->mtime));
   if (fi->fdate != 0) {
@@ -112,7 +136,7 @@ int sd_seek(sd_file *f, uint32_t pos) {
   return result(f_lseek(&f->fil, pos));
 }
 
-uint32_t sd_size(sd_file *f) { return (uint32_t)f_size(&f->fil); }
+uint64_t sd_size(sd_file *f) { return f_size(&f->fil); }
 
 int sd_sync(sd_file *f) { return result(f_sync(&f->fil)); }
 

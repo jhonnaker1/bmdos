@@ -1,13 +1,29 @@
 //
 // kernel.h
 //
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     https://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+//
+// Modifications Copyright (C) 2026 aminch <https://github.com/aminch>
+// Modified for BMA800XL from BMC64's src/kernel.h: parts of the class (the
+// USB handlers, Run and the Circle device members) come from it and
+// viceapp.h; the rest is BMA800XL's.
+//
+// Modified for BMApple2, BMAtariST, BMNeXT and BMDOS.
+//
 // The Circle kernel for BMDOS: brings up the hardware, then runs the
 // PC emulator (DOSBox Pure) on core 1 while core 0 services USB. The Pi Zero has
 // one core: the emulator runs on it, and USB is serviced by a task between
 // frames (as in BMC64's Pi Zero build).
-//
-// This file is part of BMDOS, a bare metal MS-DOS PC emulator for
-// the Raspberry Pi. See LICENSE for licensing details.
 //
 
 #ifndef BMDOS_KERNEL_H_
@@ -98,7 +114,7 @@ public:
   int VideoDepth(int bits);
   void DisplaySize(int *width, int *height);
   bool DisplayMatchRate(double fps);
-  bool DisplayResolutionChoice(void);
+  int DisplayCaps(void);
   void VideoSetView(int x, int y, int w, int h, double aspect);
   void VideoPresent(int wait_vsync);
   unsigned SoundOpen(unsigned freq, int channels, unsigned latency_frames);

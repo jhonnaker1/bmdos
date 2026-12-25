@@ -30,15 +30,23 @@ DBP_SIM_FLAGS := -DDISABLE_DYNAREC=1 -Dclock_gettime_nsec_np=bma_clock_gettime_n
 endif
 DBP_ALL_FLAGS := $(DBP_CXXFLAGS) -g $(DBP_RENAMES) $(BMA_THREADS) $(DBP_SIM_FLAGS)
 
-CFLAGS = -O2 -g -std=gnu11 -I $(ROOT)/src/port -I $(DBP)/libretro-common/include \
+ZLIB := $(ROOT)/third_party/zlib
+include $(ROOT)/src/port/zlib.mk
+
+CFLAGS = -O2 -g -std=gnu11 -I $(ROOT)/src/port -I $(ZLIB) -I $(DBP)/libretro-common/include \
          -DBMDOS_HOST_LIBC -DDOSBOX_PURE_VERSION=\"$(DOSBOX_PURE_VERSION)\"
 
 DBP_OBJS := $(addprefix $(OUT)/dbp/,$(DBP_SRCS_REL:.cpp=.o)) \
             $(addprefix $(OUT)/dbp/bmdos/,$(BMDOS_DBP_SRCS:.cpp=.o))
 DBP_LIB := $(OUT)/libdosboxpure.a
-PORT_OBJS := $(addprefix $(OUT)/port/,platform.o coreopts.o vfs.o keys.o osd.o menu.o clock.o) \
+PORT_OBJS := $(addprefix $(OUT)/port/,platform.o coreopts.o vfs.o keys.o osd.o menu.o clock.o \
+               media.o diskwrites.o profiles.o webjob.o screen_capture.o videomode.o) \
              $(OUT)/port/threads.o $(OUT)/port/libco.o
-OBJS := $(PORT_OBJS) $(OUT)/host_sim.o $(OUT)/live.o
+# The updater (src/update/), with the card's files in the test's folder.
+UPDATE_SRCS := update_boot.c update_view.c update_host.c update_apply.c update_plan.c \
+               update_manifest.c update_zip.c update_hash.c
+OBJS := $(PORT_OBJS) $(addprefix $(OUT)/zlib/,$(ZLIB_SRCS:.c=.o)) \
+        $(addprefix $(OUT)/update/,$(UPDATE_SRCS:.c=.o) sd_fs_posix.o sd_fs_file.o) $(OUT)/host_sim.o $(OUT)/live.o
 
 all: $(OUT)/bmdos_sim
 
@@ -63,10 +71,27 @@ $(OUT)/dbp/%.o: $(DBP)/%.cpp $(OUT)/dbp_flags
 	@mkdir -p $(dir $@)
 	@$(CXX) $(DBP_ALL_FLAGS) -c -o $@ $<
 
-$(OUT)/port/%.o: $(ROOT)/src/port/%.c $(ROOT)/src/port/bmdos.h $(ROOT)/src/port/osd.h \
-                 $(ROOT)/src/host.h
+$(OUT)/port/%.o: $(ROOT)/src/port/%.c $(wildcard $(ROOT)/src/port/*.h) $(ROOT)/src/host.h
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -Wall -Wextra -Wno-unused-parameter -c -o $@ $<
+
+$(OUT)/zlib/%.o: $(ZLIB)/%.c
+	@mkdir -p $(dir $@)
+	@$(CC) -O2 -g $(ZLIB_CFLAGS) -c -o $@ $<
+
+UPDATE_HEADERS := $(wildcard $(ROOT)/src/update/*.h) $(ROOT)/src/sdcard/sd_fs.h \
+                  $(ROOT)/src/host.h $(ROOT)/src/port/bmdos.h
+$(OUT)/update/%.o: $(ROOT)/src/update/%.c $(UPDATE_HEADERS)
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -Wall -Wextra -c -o $@ $<
+
+$(OUT)/update/sd_fs_posix.o: $(ROOT)/tools/sdcard/sd_fs_posix.c $(UPDATE_HEADERS)
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -Wall -Wextra -c -o $@ $<
+
+$(OUT)/update/sd_fs_file.o: $(ROOT)/src/sdcard/sd_fs_file.c $(UPDATE_HEADERS)
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -Wall -Wextra -c -o $@ $<
 
 $(OUT)/port/threads.o: $(ROOT)/src/port/circle/threads.c
 	@mkdir -p $(dir $@)

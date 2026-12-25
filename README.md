@@ -19,12 +19,13 @@ BMDOS wouldn't be possible without the work behind the open source
 projects it builds on. Thanks to their authors and contributors for making
 it available; see the [third-party](docs/THIRD_PARTY.md) acknowledgements.
 
-**Status:** version 0.1.1 (2026-11-26). Tried on a
+**Status:** version 0.2.0 (not yet released; 0.1.1 is of 2026-11-26). Tried on a
 Raspberry Pi 5 and a Pi 4: Commander Keen, Doom, Second Reality, One Must
 Fall 2097, Duke Nukem 3D and the 3dfx Tomb Raider demo, MS-DOS 6.22 and
 FreeDOS from disk images, and CD images with CD audio. 3D games run at or
 near full speed on the Pi 5 and somewhat slower on the Pi 4; a USB stick
-on the Pi 5. Gamepads, exFAT sticks, FujiNet and the web UI have so far
+on the Pi 5. What 0.2.0 adds (disks, profiles, screen captures, the
+updater, the video mode menu), gamepads, exFAT sticks, FujiNet and the web UI have so far
 been tried only in the PC simulator (`tools/hostsim`). See the [changelog](CHANGELOG.md).
 
 - DOS games from a ZIP, as they are downloaded: DOSBox Pure lists the
@@ -43,6 +44,11 @@ been tried only in the PC simulator (`tools/hostsim`). See the [changelog](CHANG
 - DOSBox Pure's on-screen menu and keyboard, and its gamepad mapper
 - A menu (F12) for what to run, all of DOSBox Pure's settings, the
   gamepads, video, sound and network
+- Floppies and CDs put in and taken out while the PC runs
+- Profiles: more than one PC on the card, each with its own game, disks and
+  settings
+- Screen captures (Shift+F12), as PNG files
+- An updater: put a release zip on the card, or drop it on the web UI's page
 - Optional Ethernet or Wi-Fi with BMC64's web UI: manage the SD card from a
   browser and start games
 - Games on USB sticks (up to three, FAT32 or exFAT) as well as the SD card
@@ -76,6 +82,7 @@ with DOSBox's dynamic recompiler for the ARM's 64-bit instructions. See
 
 | Key or button                     | Does                                     |
 |-----------------------------------|------------------------------------------|
+| Shift+F12                         | Save a screen capture                    |
 | F12, gamepad Home or Select+Start | BMDOS's menu                             |
 | F12, *DOSBox Pure's Menu and Keyboard* | DOSBox Pure's on-screen menu, keyboard and gamepad mapper |
 
@@ -107,6 +114,13 @@ src/host.h                 What the kernel offers the emulator
 src/port/platform.c        The libretro front end: runs the core; its picture,
                            sound, keyboard, mouse and gamepads
 src/port/coreopts.c        DOSBox Pure's settings, kept in bmdos.cfg
+src/port/media.c           The disks in the PC's drives
+src/port/diskwrites.c      Disk images' writes, gathered, and reads, ahead
+src/port/profiles.c        Profiles
+src/port/screen_capture.c  Screen captures
+src/port/videomode.c       The Pi 4's display mode, in video.txt
+src/port/webjob.c          The web UI's requests to the emulator
+src/update/                The updater, from BMC64
 src/port/vfs.c             The libretro file interface, over the SD card and USB sticks
 src/port/keys.c            USB keys to libretro's
 src/port/clock.c           The core's time and sleeps
@@ -115,15 +129,18 @@ src/port/circle/           Threads (cooperative, on libco) and POSIX functions
 src/port/menu.c, osd.c     The menu
 src/port/dosbox.mk         DOSBox Pure's source list and flags
 third_party/dosbox-pure    DOSBox Pure (submodule, from Codeberg)
+third_party/zlib           zlib (submodule)
 third_party/circle-stdlib  Circle and newlib (submodule)
 src/av/, src/v3d/, src/kms Shared Pi 4/5 video, GPU and display drivers
 tools/hostsim              Runs the emulator port on a PC for testing
 ```
 
-DOSBox Pure has four small changes (`src/patches/`): a path on a USB
+DOSBox Pure has six small changes (`src/patches/`): a path on a USB
 stick, `USB:/...`, is a full path, its 3dfx Voodoo draws triangles on the
-Pi's other cores, a game started after another is new content, and its
-automatic cycles no longer drop when a game waits;
+Pi's other cores, a game started after another is new content, its
+automatic cycles no longer drop when a game waits, it tells BMDOS which
+disk image is in which drive, its writes to disk images are gathered and
+its reads from them fetched ahead;
 everything else specific to BMDOS is in `src/`.
 
 ## Licence

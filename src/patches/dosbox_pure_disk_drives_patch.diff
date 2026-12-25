@@ -1,0 +1,33 @@
+BMDOS: tells the frontend which disk images there are and which drives
+they are in. libretro's disk control interface has one "current" image and
+only says whether that is in; BMDOS's menu and web UI show drive A: and the
+CD drive (src/port/media.c).
+
+--- a/dosbox_pure_libretro.cpp
++++ b/dosbox_pure_libretro.cpp
+@@ -1246,6 +1246,25 @@
+ 	DBP_Mount(DBP_AppendImage(paths[0].c_str(), false));
+ }
+ 
++// BMDOS: the disk images there are and the drives they are in, which the
++// libretro disk control interface doesn't tell (src/port/media.c). Called
++// between frames.
++extern "C" int bmdos_core_image(unsigned index, char* drive, int* is_cd, const char** path, const char** label)
++{
++	if (index >= dbp_images.size()) return 0;
++	const DBP_Image& i = dbp_images[index];
++	*drive = (i.mounted ? i.drive : 0);
++	*is_cd = DBP_Image_IsCD(i);
++	*path = i.path.c_str();
++	*label = DBP_Image_Label(i);
++	return 1;
++}
++
++extern "C" int bmdos_core_drive_used(char drive)
++{
++	return DBP_IsMounted(drive);
++}
++
+ void DBPSerialize_Mounts(DBPArchive& ar)
+ {
+ 	const char* fname;

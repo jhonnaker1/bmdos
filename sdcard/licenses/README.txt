@@ -10,6 +10,8 @@ projects; this folder has their notices and licences:
                   later, MIT, BSD, public domain).
   libco.txt       libco, the coroutines BMDOS runs DOSBox Pure's thread
                   on (ISC licence).
+  zlib.txt        zlib, for screen captures and the updater (the zlib
+                  licence).
   crt-pi.txt      The crt-pi CRT shader by davej (GPL version 2 or later).
   Mesa-MIT.txt    Material from the Mesa 3D graphics library's Broadcom
                   V3D drivers, for the Raspberry Pi 4 and Pi 5 GPU (MIT).

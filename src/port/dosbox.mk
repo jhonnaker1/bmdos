@@ -6,7 +6,7 @@
 # libretro core, as its own Makefile builds it: every .cpp file in its top
 # folder and src/ (three folders deep), with __LIBRETRO__, as a static
 # library (STATIC_LINKING) that BMDOS's frontend (src/port/platform.c)
-# calls. One change is made to it, by src/patches/dosbox_pure_*.diff (see
+# calls. It is changed by src/patches/dosbox_pure_*.diff (see
 # src/patches/README.md), applied here as the Makefile is read, before
 # anything is built, if it isn't there yet.
 #
@@ -38,6 +38,9 @@ DBP_CXXFLAGS := -O2 -DNDEBUG -std=gnu++11 -fomit-frame-pointer -fexceptions \
 # BMDOS's hooks in DOSBox Pure (src/patches/dosbox_pure_core_pool_patch.diff):
 # the 3dfx Voodoo's triangles drawn on the Pi's other cores, and times.
 DBP_CXXFLAGS += -DBMDOS_CORE_POOL
+# Disk images' writes, gathered (dosbox_pure_disk_writes_patch.diff,
+# src/port/diskwrites.c).
+DBP_CXXFLAGS += -DBMDOS_DISK_WRITES
 
 # Its time, and its emulation thread's sleeps, are BMDOS's (src/port/clock.c):
 # the kernel's clock on the Pi, the simulator's virtual one on a PC.

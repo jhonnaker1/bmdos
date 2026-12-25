@@ -25,6 +25,8 @@ BMDOS_GIT ?= $(shell tools/version.sh --git)
 DBP := third_party/dosbox-pure
 
 include src/port/dosbox.mk
+# zlib: screen captures and release zips.
+include src/port/zlib.mk
 
 BUILD := build
 DBP_OBJS := $(addprefix $(BUILD)/dbp/,$(DBP_SRCS_REL:.cpp=.o)) \
@@ -34,15 +36,32 @@ DBP_LIB := $(BUILD)/libdosboxpure.a
 # POSIX functions newlib lacks (src/port/circle/README.md).
 CIRCLE_PORT_OBJS := $(BUILD)/port/threads.o $(BUILD)/port/posix.o $(BUILD)/port/libco.o
 CIRCLE_PORT_LIB := $(BUILD)/libbmdoscircle.a
+ZLIB := third_party/zlib
+ZLIB_OBJS := $(addprefix $(BUILD)/zlib/,$(ZLIB_SRCS:.c=.o))
+ZLIB_LIB := $(BUILD)/libz.a
 
 OBJS = src/main.o src/kernel.o src/logging.o src/options.o \
        src/port/platform.o src/port/coreopts.o src/port/vfs.o src/port/keys.o \
        src/port/clock.o src/port/menu.o src/port/osd.o src/port/bigalloc.o \
-       src/port/fswrap.o \
+       src/port/fswrap.o src/port/screen_capture.o src/port/webjob.o \
+       src/port/media.o src/port/diskwrites.o src/port/profiles.o src/port/videomode.o \
        src/network.o src/network_time_sync.o \
        src/webui/webui.o src/webui/webui_http.o src/webui/webui_fs.o \
-       src/webui/webui_machine.o src/webui/webui_assets.o \
+       src/webui/webui_machine.o src/webui/webui_jobs.o \
+       src/webui/webui_assets.o \
        src/sdcard/sd_fs_fatfs.o src/sdcard/sd_fs_file.o
+
+# The updater (src/update/) is built in when updater.cfg says updater = on
+# or kernel_only; otherwise a stub whose two entry points do nothing (see
+# docs/BUILDING.md).
+UPDATER_KERNEL := $(shell python3 tools/update/updater_cfg.py kernel 2>/dev/null)
+ifeq ($(UPDATER_KERNEL),yes)
+OBJS += src/update/update_boot.o src/update/update_view.o src/update/update_host.o \
+        src/update/update_apply.o src/update/update_plan.o src/update/update_manifest.o \
+        src/update/update_zip.o src/update/update_hash.o
+else
+OBJS += src/update/update_stub.o
+endif
 
 # Display and sound. The Pi 2 and 3 use the VideoCore through VCHIQ
 # (dispmanx, from BMC64); the Pi 4 and 5 use Circle's framebuffer and HDMI
@@ -92,7 +111,8 @@ $(shell mkdir -p $(BUILD); [ "$$(cat $(VERSION_STAMP) 2>/dev/null)" = "$(VERSION
 src/kernel.o src/port/menu.o src/port/platform.o src/webui/webui.o: $(VERSION_STAMP)
 
 # The port's C files talk to DOSBox Pure through libretro.h.
-src/port/%.o src/port/%.d: CFLAGS += -I src/port -I $(DBP)/libretro-common/include -std=gnu11
+src/port/%.o src/port/%.d: CFLAGS += -I src/port -I $(DBP)/libretro-common/include -std=gnu11 -I $(ZLIB)
+src/update/%.o src/update/%.d: CFLAGS += -std=gnu11 -I $(ZLIB)
 
 # DOSBox Pure, with Circle's compiler and C library (circle-stdlib's newlib
 # and libstdc++): BMDOS's headers first (src/port/circle/include: pthread.h
@@ -145,16 +165,27 @@ $(CIRCLE_PORT_LIB): $(CIRCLE_PORT_OBJS)
 	@rm -f $@
 	@$(AR) cr $@ $(CIRCLE_PORT_OBJS)
 
+$(ZLIB_OBJS): $(BUILD)/zlib/%.o: $(ZLIB)/%.c
+	@mkdir -p $(dir $@)
+	@echo "  CC    $<"
+	@$(CC) $(CFLAGS) $(ZLIB_CFLAGS) -c -o $@ $<
+
+$(ZLIB_LIB): $(ZLIB_OBJS)
+	@echo "  AR    $@"
+	@rm -f $@
+	@$(AR) cr $@ $(ZLIB_OBJS)
+
 .PHONY: FORCE
 FORCE:
 
 # The web UI's pages are compiled in. Regenerate them when they change.
 WEBUI_ASSETS = $(shell find src/webui/assets -type f)
-src/webui/webui_assets.c: $(WEBUI_ASSETS) tools/gen_webui_assets.py
+src/webui/webui_assets.c: $(WEBUI_ASSETS) tools/gen_webui_assets.py \
+                          release/release_digests.txt $(wildcard updater.cfg)
 	@echo "  GEN   $@"
 	@python3 tools/gen_webui_assets.py
 
-$(TARGET).img: $(DBP_LIB) $(CIRCLE_PORT_LIB)
+$(TARGET).img: $(DBP_LIB) $(CIRCLE_PORT_LIB) $(ZLIB_LIB)
 
 ifneq ($(filter 4 5,$(RASPPI)),)
 VIDEOCORE_LIBS :=
@@ -168,7 +199,7 @@ VIDEOCORE_LIBS := \
 	$(CIRCLEHOME)/addon/linux/liblinuxemu.a
 endif
 
-LIBS := $(DBP_LIB) $(CIRCLE_PORT_LIB) \
+LIBS := $(DBP_LIB) $(CIRCLE_PORT_LIB) $(ZLIB_LIB) \
 	$(CIRCLE_STDLIB_INSTALL_DIR)/lib/libm.a \
 	$(CIRCLE_STDLIB_INSTALL_DIR)/lib/libc.a \
 	$(CIRCLE_STDLIB_INSTALL_DIR)/lib/libcirclenewlib.a \
@@ -189,7 +220,7 @@ EXTRACLEAN += $(OBJS) src/*.o src/port/*.d src/*.d src/webui/*.d src/sdcard/*.d 
               src/av/*.o src/av/*.d src/kms/common/*.o src/kms/common/*.d \
               src/kms/pi4/*.o src/kms/pi4/*.d \
               src/kms/pi5/*.o src/kms/pi5/*.d src/v3d/*.o src/v3d/*.d \
-              src/pi45/*.o src/pi45/*.d
+              src/pi45/*.o src/pi45/*.d src/update/*.o src/update/*.d
 .PHONY: distclean
 
 distclean: clean

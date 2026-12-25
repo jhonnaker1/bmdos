@@ -1,5 +1,29 @@
 #!/bin/bash
 #
+# check_release_files.sh
+#
+# BMC64 - A bare metal Commodore emulator for Raspberry Pi
+# Copyright (C) 2026 aminch <https://github.com/aminch>
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program.  If not, see <https://www.gnu.org/licenses/>.
+#
+# Modified for BMA800XL from BMC64's check_release_files.sh: BMA800XL's
+# release files, and --release, which also refuses a kernel built with
+# uncommitted changes.
+#
+# Modified for BMApple2, BMAtariST, BMNeXT and BMDOS.
+#
 # Checks that a staged SD card (build_sdcard.sh's build/sdcard by default)
 # has everything a release needs, as BMC64's check_release_files.sh does.
 # build_sdcard.sh runs it at the end; the release workflow runs it with
@@ -46,6 +70,7 @@ REQUIRED_FILES=(
     "start.elf"
     "fixup.dat"
     "config.txt"
+    "video.txt"
     "cmdline.txt"
 
     # Documents and settings examples
@@ -63,6 +88,7 @@ REQUIRED_FILES=(
     "licenses/newlib.txt"
     "licenses/libgloss.txt"
     "licenses/GCC-Runtime.txt"
+    "licenses/zlib.txt"
     "wpa_supplicant.conf.example"
 
     # Wi-Fi firmware and redistribution licences (build_sdcard.sh only
@@ -110,6 +136,12 @@ fi
 RELEASE_DIRECTORY=${1:-$SRC_DIR/build/sdcard}
 RELEASE_DIRECTORY=${RELEASE_DIRECTORY%/}
 
+# The updater's manifest when the updater is built in (updater.cfg).
+if [ "$(python3 "$SRC_DIR/tools/update/updater_cfg.py" kernel)" = "yes" ]
+then
+    REQUIRED_FILES+=("bmdos-manifest.txt")
+fi
+
 if [ ! -d "$RELEASE_DIRECTORY" ]
 then
     echo "Release directory does not exist: $RELEASE_DIRECTORY" >&2
@@ -127,6 +159,17 @@ do
     elif [ ! -s "$RELEASE_DIRECTORY/$required_file" ]
     then
         echo "Empty: $required_file"
+        problems=1
+    fi
+done
+
+# The user's own settings and profiles never go in a release (the updater
+# would replace them).
+for user_file in bmdos.cfg wpa_supplicant.conf profiles
+do
+    if [ -e "$RELEASE_DIRECTORY/$user_file" ]
+    then
+        echo "Must not be in a release: $user_file"
         problems=1
     fi
 done

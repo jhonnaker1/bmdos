@@ -1,0 +1,133 @@
+BMDOS: disk images' writes go through src/port/diskwrites.c, which writes
+those that follow one another together: DOSBox waited 2 to 3 ms for the SD
+card for each sector or two. rawFile (drives.h) is every image opened from
+the card or a USB stick; differencingDisk (bios_disk.cpp) keeps the changes
+to a disk in a file of their own, a number and a sector each, written as one
+piece now. The files' contents are the same. With -DBMDOS_DISK_WRITES
+(src/port/dosbox.mk).
+
+--- a/src/dos/drives.h
++++ b/src/dos/drives.h
+@@ -710,17 +710,42 @@
+ 	private: typedef BaseHashMap<TVal> BHM;
+ };
+ 
++#ifdef BMDOS_DISK_WRITES
++// BMDOS: writes that follow one another reach the SD card together (src/port/diskwrites.h)
++extern "C" struct bmdos_disk* bmdos_disk_open(FILE* f);
++extern "C" void bmdos_disk_close(struct bmdos_disk* d);
++extern "C" size_t bmdos_disk_read(struct bmdos_disk* d, int64_t offset, void* data, size_t size);
++extern "C" size_t bmdos_disk_write(struct bmdos_disk* d, int64_t offset, const void* data, size_t size);
++extern "C" int64_t bmdos_disk_size(struct bmdos_disk* d);
++#endif
++
+ //Used to load drive images and archives from the native filesystem not a DOS_Drive
+ struct rawFile : public DOS_File
+ {
+ 	FILE* f;
++#ifdef BMDOS_DISK_WRITES
++	struct bmdos_disk* disk; // when writable
++	int64_t at;
++	rawFile(FILE* _f, bool writable) : f(_f), disk(NULL), at(0) { open = true; if (writable && (disk = bmdos_disk_open(_f)) != NULL) flags |= OPEN_READWRITE; }
++	~rawFile() { bmdos_disk_close(disk); if (f) fclose(f); }
++	virtual bool Read(Bit8u* data, Bit16u* size) { if (disk) { *size = (Bit16u)bmdos_disk_read(disk, at, data, *size); at += *size; } else *size = (Bit16u)fread(data, 1, *size, f); return open; }
++	virtual bool Write(Bit8u* data, Bit16u* size) { if (!disk) return false; *size = (Bit16u)bmdos_disk_write(disk, at, data, *size); at += *size; return (*size && open); }
++	virtual bool Seek(Bit32u* pos, Bit32u type) { Bit64u p = *pos; Seek64(&p, type); *pos = (Bit32u)p; return open; }
++	virtual bool Seek64(Bit64u* pos, Bit32u type)
++	{
++		if (disk) { at = (int64_t)*pos + (type == DOS_SEEK_CUR ? at : type == DOS_SEEK_END ? bmdos_disk_size(disk) : 0); *pos = (Bit64u)at; }
++		else if (fseek_wrap(f, *pos, type) || type != DOS_SEEK_SET) { *pos = (Bit64u)ftell_wrap(f); }
++		return open;
++	}
++#else
+ 	rawFile(FILE* _f, bool writable) : f(_f) { open = true; if (writable) flags |= OPEN_READWRITE; }
+ 	~rawFile() { if (f) fclose(f); }
+-	virtual bool Close() { if (refCtr == 1) open = false; return true; }
+ 	virtual bool Read(Bit8u* data, Bit16u* size) { *size = (Bit16u)fread(data, 1, *size, f); return open; }
+ 	virtual bool Write(Bit8u* data, Bit16u* size) { if (!OPEN_IS_WRITING(flags)) return false; *size = (Bit16u)fwrite(data, 1, *size, f); return (*size && open); }
+ 	virtual bool Seek(Bit32u* pos, Bit32u type) { fseek(f, (long)*pos, type); *pos = (Bit32u)ftell_wrap(f); return open; }
+ 	virtual bool Seek64(Bit64u* pos, Bit32u type) { if (fseek_wrap(f, *pos, type) || type != DOS_SEEK_SET) { *pos = (Bit64u)ftell_wrap(f); } return open; }
++#endif
++	virtual bool Close() { if (refCtr == 1) open = false; return true; }
+ 	virtual Bit16u GetInformation(void) { return (OPEN_IS_WRITING(flags) ? 0x40 : 0); }
+ 	static rawFile* TryOpen(const char* path) { FILE* f = fopen_wrap(path, "rb"); return (f ? new rawFile(f, false) : NULL); }
+ };
+--- a/src/ints/bios_disk.cpp
++++ b/src/ints/bios_disk.cpp
+@@ -81,9 +81,15 @@
+ 	std::string           savePath;
+ 	FILE*                 saveFile = NULL;
+ 	Bit32u                saveEndCursor = 0;
++#ifdef BMDOS_DISK_WRITES
++	struct bmdos_disk*    saveDisk = NULL; // BMDOS: saveFile's sectors go through this
++#endif
+ 
+ 	~differencingDisk()
+ 	{
++		#ifdef BMDOS_DISK_WRITES
++		bmdos_disk_close(saveDisk);
++		#endif
+ 		if (saveFile)
+ 			fclose(saveFile);
+ 	}
+@@ -146,12 +152,33 @@
+ 				if (saveFile) { fwrite("FFDD\x1", 5, 1, saveFile); saveEndCursor = 5; };
+ 				savePath.clear();
+ 			}
++			#ifdef BMDOS_DISK_WRITES
++			if (saveFile && !saveDisk) saveDisk = bmdos_disk_open(saveFile);
++			#endif
+ 			const bool reuseFree = (cursor_val == NULL_CURSOR && diffFreeCursors.size());
+ 			if (reuseFree)
+ 			{
+ 				*cursor_ptr = cursor_val = diffFreeCursors.back();
+ 				diffFreeCursors.pop_back();
++			}
++			#ifdef BMDOS_DISK_WRITES
++			if (saveDisk)
++			{
++				// The number and the sector in one piece, so that it follows the one before
++				Bit8u rec[sizeof(sectnum) + BYTESPERSECTOR];
++				if (cursor_val == NULL_CURSOR)
++				{
++					*cursor_ptr = cursor_val = saveEndCursor;
++					saveEndCursor += sizeof(rec);
++				}
++				Bit32u sectnumval;
++				var_write(&sectnumval, sectnum);
++				memcpy(rec, &sectnumval, sizeof(sectnumval));
++				memcpy(rec + sizeof(sectnumval), data, BYTESPERSECTOR);
++				bmdos_disk_write(saveDisk, cursor_val, rec, sizeof(rec));
+ 			}
++			else
++			#endif
+ 			if (saveFile)
+ 			{
+ 				if (cursor_val == NULL_CURSOR)
+@@ -187,8 +214,15 @@
+ 			{
+ 				// mark sector in diff file as free
+ 				Bit32u sectnumval = 0xFFFFFFFF;
++				#ifdef BMDOS_DISK_WRITES
++				if (!saveDisk) saveDisk = bmdos_disk_open(saveFile);
++				if (saveDisk) bmdos_disk_write(saveDisk, cursor_val, &sectnumval, sizeof(sectnumval));
++				else
++				#endif
++				{
+ 				fseek_wrap(saveFile, cursor_val, SEEK_SET);
+ 				fwrite(&sectnumval, sizeof(sectnumval), 1, saveFile);
++				}
+ 			}
+ 			diffFreeCursors.push_back(cursor_val);
+ 			*cursor_ptr = NULL_CURSOR;
+@@ -201,6 +235,10 @@
+ 	{
+ 		Bit32u cursor = (sectnum >= diffSectors.size() ? NULL_CURSOR : diffSectors[sectnum].cursor);
+ 		if (cursor == NULL_CURSOR) return false;
++		#ifdef BMDOS_DISK_WRITES
++		if (saveDisk)
++			return bmdos_disk_read(saveDisk, (Bit64u)cursor + sizeof(sectnum), data, BYTESPERSECTOR) == BYTESPERSECTOR;
++		#endif
+ 		if (saveFile)
+ 		{
+ 			fseek_wrap(saveFile, cursor + sizeof(sectnum), SEEK_SET);

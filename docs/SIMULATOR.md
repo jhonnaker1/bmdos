@@ -45,12 +45,12 @@ sudo apt install build-essential git curl unzip python3 gdb strace
 **macOS**: install Xcode's command line tools (`xcode-select --install`),
 which include `clang`, `make`, `git` and the `lldb` debugger.
 
-Get the source, with DOSBox Pure (a git submodule):
+Get the source, with DOSBox Pure and zlib (git submodules):
 
 ```
 git clone https://github.com/jhonnaker1/bmdos
 cd bmdos
-git submodule update --init third_party/dosbox-pure
+git submodule update --init third_party/dosbox-pure third_party/zlib
 ```
 
 (`git clone --recursive` works too, but also fetches circle-stdlib, which
@@ -69,8 +69,11 @@ start DOSBox Pure with nothing and go to its DOS prompt; start a ZIP of two
 tiny programs (`tools/hostsim/dos/make_test_zip.py`: BEEP.COM sounds the
 PC speaker until a key, JOY.COM waits for the joystick's button) and type
 at the prompt; press the gamepad as keys and as a PC joystick; check the
-menu and the settings it saves, DOSBox Pure's own menu, restarting, the
-web UI's requests, a USB stick pulled out, sound at 48 kHz, an RGB565
+menu and the settings it saves, DOSBox Pure's own menu, restarting; put
+floppies and CDs (`make_test_img.py`, `make_test_iso.py`) in the drives and
+run programs from them, and copy a file to one; make, switch and delete profiles; compare screen
+captures with the screen; and check the video mode, the clock, the web UI's
+requests, a USB stick pulled out, sound at 48 kHz, an RGB565
 display and the power key.
 
 Each test runs in its own folder under `tools/hostsim/out/`, which stands
@@ -171,6 +174,7 @@ Useful settings, as environment variables:
 | `BMDOS_IP`                  | Pretend the network is up with this address (from frame 100) |
 | `BMDOS_WIFI`                | Pretend Wi-Fi is running, with a few networks to choose from |
 | `BMDOS_REFRESH_LATER`       | Change the display's refresh rate to this at frame 30      |
+| `BMDOS_DISPLAY`             | How the display's mode is chosen: `size` (a Pi 5), `config` (a Pi 400) or `composite` (a Pi 4 B) |
 | `BMDOS_USB`                 | This many USB sticks plugged in from the start (the folders `usb/`, `usb2/`, `usb3/`); the script's `usb 1 1` plugs stick 1 in, `usb 1 0` pulls it out |
 | `BMDOS_SIM_POOL`            | Threads for the core pool (the Pi's cores 2 and 3, `src/corepool.h`): 2 by default, `0` for none |
 | `BMDOS_SIM_NO32`            | `1`: no 32-bit frame buffer, so the PC's picture is RGB565 |

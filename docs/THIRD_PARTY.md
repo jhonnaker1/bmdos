@@ -16,13 +16,17 @@ No DOS, ROMs or games come with BMDOS: DOSBox Pure has its own DOS. The MT-32's 
 
 BMDOS runs DOSBox Pure's emulation thread as a coroutine with libco (`src/port/circle/libco/`), by byuu and the higan team, under the ISC licence, from the copy in [Amiberry](https://github.com/BlitterStudio/amiberry)'s libretro folder (by way of BMAmiga). Its notice is in [`sdcard/licenses/libco.txt`](../sdcard/licenses/libco.txt).
 
+## zlib
+
+BMDOS uses [zlib](https://zlib.net) 1.3.1 by Jean-loup Gailly and Mark Adler, unmodified, for its screen captures (PNG files) and the release zips its updater reads, under the zlib licence. The `third_party/zlib` submodule is [its repository](https://github.com/madler/zlib) at that release; its notice is in [`sdcard/licenses/zlib.txt`](../sdcard/licenses/zlib.txt).
+
 ## BMNeXT
 
 BMDOS is based on [BMNeXT](https://github.com/jhonnaker1/bmnext), the bare metal NeXT emulator for the Raspberry Pi, under the GNU General Public License version 3 (a clone of it with its history, version 0.3.0). Its kernel, display, sound, network, web UI, menu and test harness code is used here.
 
 ## BMAmiga
 
-BMDOS's libretro front end (`src/port/platform.c`: its video, sound and input), its cooperative threads (`src/port/circle/threads.c`), its POSIX functions for Circle (`src/port/circle/posix.c`), the USB key table (`src/port/keys.c`) and `circle_jit_exec_patch.diff` come from [BMAmiga](https://github.com/jhonnaker1/bmamiga), the bare metal Amiga emulator for the Raspberry Pi, under the GNU General Public License version 3.
+BMDOS's libretro front end (`src/port/platform.c`: its video, sound and input), its cooperative threads (`src/port/circle/threads.c`), its POSIX functions for Circle (`src/port/circle/posix.c`), the USB key table (`src/port/keys.c`) and `circle_jit_exec_patch.diff` come from [BMAmiga](https://github.com/jhonnaker1/bmamiga), the bare metal Amiga emulator for the Raspberry Pi, under the GNU General Public License version 3. BMDOS's screen captures, profiles, updater, video mode menu and the web UI's pages for them came from it and from BMA800XL (the updater from [BMC64](https://github.com/randyrossi/bmc64)), through [BMTRS80](https://github.com/jhonnaker1/bmtrs80), the bare metal TRS-80 emulator, all under the GNU General Public License version 3.
 
 ## BMMacintosh
 
@@ -42,7 +46,7 @@ BMApple2, and so BMDOS, is based on [BMCoco](https://github.com/jhonnaker1/bmcoc
 
 ## BMA800XL
 
-BMCoco, and so BMDOS, is a fork of [BMA800XL](https://github.com/aminch/bma800xl), the bare metal Atari 800XL emulator for the Raspberry Pi, under the GNU General Public License version 3. Its kernel, display, sound, network and web UI code is used here, including its Raspberry Pi 4 and Pi 5 display, sound and GPU drivers, its Pi 5 fan control and its USB sticks, merged up to BMA800XL 1.4.6 (without its Updater, USB paddles, Trak-ball and R: device).
+BMCoco, and so BMDOS, is a fork of [BMA800XL](https://github.com/aminch/bma800xl), the bare metal Atari 800XL emulator for the Raspberry Pi, under the GNU General Public License version 3. Its kernel, display, sound, network and web UI code is used here, including its Raspberry Pi 4 and Pi 5 display, sound and GPU drivers, its Pi 5 fan control and its USB sticks, merged up to BMA800XL 1.4.6 (without its USB paddles, Trak-ball and R: device).
 
 ## circle-stdlib
 
@@ -60,7 +64,7 @@ BMDOS incorporates source code from the [BMC64 project](https://github.com/randy
 
 See [BMC64](https://github.com/randyrossi/bmc64) for its source and its accompanying copyright and license information.
 
-BMC64-derived files retain their original license and attribution notices. For files licensed under Apache-2.0, see [the included license](../sdcard/licenses/Apache-2.0.txt); modifications are identified in their headers.
+BMC64-derived files retain their original license and attribution notices: the Apache License 2.0 (see [the included license](../sdcard/licenses/Apache-2.0.txt)) or BMC64's GNU General Public License version 3. Modifications are identified in their headers.
 
 ## Raspberry Pi Firmware
 

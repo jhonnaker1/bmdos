@@ -1,12 +1,29 @@
 /*
  * host.h - services the Circle kernel provides to the emulator.
  *
+ * BMA800XL - A bare metal Atari 800XL emulator for Raspberry Pi
+ * Copyright (C) 2026 aminch <https://github.com/aminch>
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ *
+ * Modified for BMApple2, BMAtariST, BMNeXT and BMDOS.
+ *
+ * host.h - services the Circle kernel provides to the emulator.
+ *
  * The emulator (DOSBox Pure and the port in src/port/) runs on core 1.
  * Everything it needs from the hardware goes through these functions, which
  * are implemented in src/kernel.cpp.
- *
- * This file is part of BMDOS, a bare metal MS-DOS PC emulator for
- * the Raspberry Pi. See LICENSE for licensing details.
  */
 
 #ifndef BMDOS_HOST_H_
@@ -205,6 +222,14 @@ struct host_wifi_ap {
    (up to MAX), or -1 if Wi-Fi isn't running (it starts only when it is the
    selected network). */
 int host_wifi_scan(struct host_wifi_ap *aps, int max);
+/* The network clock (src/network_time_sync.cpp). */
+enum host_clock_state {
+	HOST_CLOCK_OFF, HOST_CLOCK_WAITING, HOST_CLOCK_SYNCING, HOST_CLOCK_IDLE
+};
+/* Local minute of day (-1 until set) and seconds until the next attempt. */
+enum host_clock_state host_clock_status(int *minute, unsigned *retry);
+/* Asks for the time now, unless that is already happening. */
+void host_clock_sync(void);
 /* "Raspberry Pi 3 Model B+" */
 const char *host_model_name(void);
 /* The display's size in pixels. */
@@ -215,9 +240,15 @@ void host_display_size(int *width, int *height);
    again. On the Pi 5 the "resolution" setting (auto, 1920x1080 or
    1280x720) also chooses the mode's size. */
 int host_display_match_rate(double fps);
-/* TRUE if the "resolution" setting applies (the Pi 5 with
-   video_driver=kms). */
-int host_display_resolution_choice(void);
+/* How the display's mode is chosen, as HOST_DISPLAY_* bits. */
+#define HOST_DISPLAY_SIZE      0x01  /* the "resolution" setting sets the size
+                                        (the Pi 5, video_driver=kms) */
+#define HOST_DISPLAY_CONFIG    0x02  /* the firmware sets the mode at boot from
+                                        hdmi_mode in config.txt (the Pi 4) */
+#define HOST_DISPLAY_COMPOSITE 0x04  /* the board has composite video,
+                                        sdtv_mode in config.txt (the Pi 4 B,
+                                        not the Pi 400) */
+int host_display_caps(void);
 /* Writes a line of text to the log. */
 void host_log(const char *message);
 

@@ -39,7 +39,8 @@ git clone --recursive https://github.com/jhonnaker1/bmdos.git
 ```
 
 or, in an existing clone, `git submodule update --init --recursive`.
-DOSBox Pure is a submodule (`third_party/dosbox-pure`, from Codeberg).
+DOSBox Pure (`third_party/dosbox-pure`, from Codeberg) and zlib
+(`third_party/zlib`) are submodules.
 
 ## Building an SD card
 
@@ -54,8 +55,8 @@ the Pi 5, Pi 500 and Pi 500+. `./build_sdcard.sh pi4` or
 `./build_sdcard.sh pi5` builds just one. Copy the contents of that folder
 to the root of a FAT32 formatted SD card.
 
-The PC tests (`tools/hostsim`, `tools/pi4kms` and `tools/pi4scaler`, below)
-run first, and the build stops if any of them fails; `--skip-tests` leaves
+The PC tests (`tools/hostsim`, `tools/pi4kms`, `tools/pi4scaler`,
+`tools/cardcache`, `tools/diskwrites` and `tools/update`, below) run first, and the build stops if any of them fails; `--skip-tests` leaves
 them out. They need nothing that isn't part of BMDOS.
 
 While developing, `./build_sdcard.sh --skip-patches` keeps the third party
@@ -97,8 +98,9 @@ sound and input in place of the Raspberry Pi. Its scripted tests need no
 DOS or games: DOSBox Pure's start menu and DOS prompt, two tiny test
 programs in a ZIP made by `tools/hostsim/dos/make_test_zip.py` (the PC
 speaker, a joystick button), the keyboard, a gamepad as keys and as a PC
-joystick, the menu and the settings it saves, the web UI's requests, USB
-sticks and the power key. `BMDOS_GAME=game.zip` also starts a game of
+joystick, the menu and the settings it saves, disks put in and taken out,
+profiles, screen captures, the video mode, the clock, the web UI's requests,
+USB sticks and the power key. `BMDOS_GAME=game.zip` also starts a game of
 your own.
 
 ```
@@ -131,16 +133,31 @@ it with gdb, lldb or strace, and getting a log from the Pi.
 floating point, and the pictures are written to `tools/pi4scaler/out/`.
 `tools/pi4kms` tests the Pi 4/5 direct display drivers (`src/kms/`, see
 [PI4.md](PI4.md) and [PI5.md](PI5.md)): shared filter kernels, EDID, mode
-choice, HDMI packets and audio clocks, and each board's display lists and
-PHY settings.
+choice, HDMI packets and audio clocks, each board's display lists and PHY
+settings, and how frames are paced.
 Both come from BMA800XL. `tools/pi4scaler` also tests where the picture
 goes on the display (`src/av/layout.h`, every Pi, from BMMacintosh): every
 picture on 16:9, 16:10 and 5:4 displays fits, is centred and keeps its
-shape.
+shape. `tools/cardcache` tests the cache for the SD card and USB sticks
+(`src/patches/circle_fatfs_sectorcache_patch.diff`, from BMTRS80) on disks
+in memory. `tools/diskwrites` tests the gathering of disk images' writes, and reading
+ahead, (`src/port/diskwrites.c`) against images read and written directly.
 
 ```
 tools/pi4scaler/run_tests.sh
 tools/pi4kms/run_tests.sh
+tools/cardcache/run_tests.sh
+tools/diskwrites/run_tests.sh
+```
+
+`tools/update/test/run_tests.py` builds the BMDOS Updater (`src/update/`)
+with the PC's C compiler (`cc`, or `HOST_CC`, with AddressSanitizer) and runs
+it on test cards: updates, downgrades, repairs, bad packages and a power cut
+at every step. With Node.js on the PATH it also tests the web UI's Update
+page. `--cache DIR` adds a test with two real releases (see the script).
+
+```
+python3 tools/update/test/run_tests.py
 ```
 
 `tools/qemu/run_qemu.sh` starts a Pi 4 kernel in QEMU's `raspi4b` (`brew
@@ -156,7 +173,43 @@ tools/qemu/run_qemu.sh build/sdcard/kernel8-rpi4.img
 
 The web UI's pages are in `src/webui/assets/`. They are compiled into the
 kernel through `src/webui/webui_assets.c`, which the Makefile regenerates
-with `tools/gen_webui_assets.py` whenever an asset changes.
+with `tools/gen_webui_assets.py` whenever an asset changes. To see them on a
+PC, with a mock BMDOS behind them, run `tools/webui_dev_server.py`.
+
+## The BMDOS Updater
+
+The updater ([UPDATER.md](UPDATER.md)) is configured by `updater.cfg` in the
+top folder:
+
+| `updater` | What is built |
+| --- | --- |
+| `on` | The updater and the web UI's Update page. |
+| `kernel_only` | The updater only, with no Update page: an update is a release zip copied to the card as `bmdos-update.zip`. |
+| `off` | No updater: `src/update/` is left out, `bmdos-update.zip` is ignored, there is no Update page, the SD card gets no `bmdos-manifest.txt`, and the updater's tests and release check are skipped. No `updater.cfg` is the same. |
+
+`repo` is the GitHub repository whose releases are official. The Update page
+lists and trusts its releases, and `make_all.sh` runs
+`tools/update/gen_update_manifest.py sync`, which adds newly published
+releases to `release/manifest_history.txt` and `release/release_digests.txt`;
+commit those. Leave `repo` empty to never contact GitHub. A fork with its own
+releases sets `repo` to its repository, empties `release/release_digests.txt`
+and runs `gen_update_manifest.py seed`.
+
+`build_sdcard.sh` writes `bmdos-manifest.txt` (this version's files and
+every earlier release's) into `build/sdcard`, so release zips carry it. See
+[tools/update/GEN_UPDATE_MANIFEST.md](../tools/update/GEN_UPDATE_MANIFEST.md).
+
+To try an update before a release:
+
+```
+./build_test_update.sh [version]
+```
+
+turns `build/sdcard` into `build/bmdos-update.zip`, labelled one version
+above `VERSION` (the same version is a repair, a lower one a downgrade). Put
+it in the top folder of a card running a build with the updater, by hand or
+with the web UI's Update page (which warns that it isn't an official
+release), and boot.
 
 ## Layout
 
@@ -173,6 +226,13 @@ with `tools/gen_webui_assets.py` whenever an asset changes.
 | `src/host.h`                 | Interface between kernel and emulator       |
 | `src/port/platform.c`        | The libretro frontend: runs DOSBox Pure a frame at a time; its picture, sound, input; content; web UI requests |
 | `src/port/coreopts.c`        | DOSBox Pure's settings (core options), kept in bmdos.cfg |
+| `src/port/media.c`           | The disks in the PC's drives, through DOSBox Pure's disk control |
+| `src/port/diskwrites.c`      | Disk images' writes, gathered into big ones, and reads, fetched ahead |
+| `src/port/profiles.c`        | Profiles, and the settings that go with them |
+| `src/port/screen_capture.c`  | Screen captures (PNG)                       |
+| `src/port/videomode.c`       | `video.txt`, the Pi 4's display mode        |
+| `src/port/webjob.c`          | The web UI's requests that the emulator answers |
+| `src/update/`                | The updater (from BMC64, through BMA800XL and BMAmiga) |
 | `src/port/vfs.c`             | The libretro file interface (VFS v3) over the C library |
 | `src/port/keys.c`            | USB keys to libretro's RETROK codes          |
 | `src/port/clock.c`           | The core's clock and sleeps                  |
@@ -184,6 +244,7 @@ with `tools/gen_webui_assets.py` whenever an asset changes.
 | `src/patches/`               | Changes applied to Circle by `make_all.sh`  |
 | `sdcard/`                    | Files for the SD card                       |
 | `third_party/dosbox-pure`    | DOSBox Pure (submodule, from Codeberg)      |
+| `third_party/zlib`           | zlib (submodule)                            |
 | `third_party/circle-stdlib`  | Circle and newlib (submodule)               |
 | `src/av/`                    | Shared Pi 4/5 video, ARM scaling / CRT shader and sound |
 | `src/v3d/`                   | Shared Pi 4/5 GPU driver and CRT rendering  |
@@ -192,5 +253,9 @@ with `tools/gen_webui_assets.py` whenever an asset changes.
 | `src/kms/pi5/`               | Pi 5 direct display driver and PHY          |
 | `tools/hostsim`              | PC test harness                             |
 | `tools/pi4scaler`            | PC test of shared Pi 4/5 ARM scaling and CRT rendering |
+| `tools/cardcache`            | PC test of the SD card and USB stick cache |
 | `tools/pi4kms`               | PC test of Pi 4/5 display driver calculations |
+| `tools/diskwrites`           | PC test of the gathering of disk images' writes and of reading ahead |
+| `tools/update`               | The updater's manifest tool and tests       |
+| `tools/webui_dev_server.py`  | The web UI's pages on a PC, with a mock BMDOS |
 | `tools/qemu`                  | Starts a Pi 4 kernel in QEMU, for start-up crashes |

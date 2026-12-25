@@ -1,7 +1,85 @@
+//
+// util.js
+//
+// BMC64 - A bare metal Commodore emulator for Raspberry Pi
+// Copyright (C) 2026 aminch <https://github.com/aminch>
+//
+// This program is free software: you can redistribute it and/or modify
+// it under the terms of the GNU General Public License as published by
+// the Free Software Foundation, either version 3 of the License, or
+// (at your option) any later version.
+//
+// This program is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+// GNU General Public License for more details.
+//
+// You should have received a copy of the GNU General Public License
+// along with this program.  If not, see <https://www.gnu.org/licenses/>.
+//
+// From BMC64's src/webui/assets/js/util.js; tableSort is from BMA800XL.
+//
+// Modified for BMApple2, BMAtariST, BMNeXT and BMDOS.
+//
 // Small helpers shared by the other modules: DOM lookup, number
 // formatting and file-path manipulation.
+//
 
 export const $ = (id) => document.getElementById(id);
+
+// Keep table headers and the mobile sort picker in sync, per view.
+export function tableSort({ view, picker, storageKey, firstDir, initial, onChange }) {
+  const state = { ...initial };
+  const valid = (key, dir) => Object.prototype.hasOwnProperty.call(firstDir, key)
+    && (dir === 1 || dir === -1);
+  try {
+    const stored = JSON.parse(localStorage.getItem(storageKey));
+    if (stored && valid(stored.key, stored.dir)) {
+      state.key = stored.key;
+      state.dir = stored.dir;
+    }
+  } catch (e) {
+    /* no storage */
+  }
+
+  function init() {
+    const buttons = $(view).querySelectorAll(".fb-sort-h");
+    const select = $(picker);
+    function showSort() {
+      for (const button of buttons) {
+        const active = button.dataset.sort === state.key;
+        button.parentElement.setAttribute("aria-sort",
+          active ? (state.dir === 1 ? "ascending" : "descending") : "none");
+        button.dataset.arrow = active ? (state.dir === 1 ? "▲" : "▼") : "";
+      }
+      select.value = state.key + ":" + state.dir;
+    }
+    function setSort(key, dir) {
+      if (!valid(key, dir)) return;
+      Object.assign(state, { key, dir });
+      try {
+        localStorage.setItem(storageKey, JSON.stringify(state));
+      } catch (e) {
+        /* no storage */
+      }
+      showSort();
+      onChange();
+    }
+    for (const button of buttons) {
+      button.type = "button";
+      button.addEventListener("click", () => {
+        const key = button.dataset.sort;
+        setSort(key, state.key === key ? -state.dir : firstDir[key]);
+      });
+    }
+    select.addEventListener("change", () => {
+      const [key, dir] = select.value.split(":");
+      setSort(key, Number(dir));
+    });
+    showSort();
+  }
+  return { state, init };
+}
 
 export function fmtUptime(secs) {
   secs = Math.floor(secs || 0);
