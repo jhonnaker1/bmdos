@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.2.0 – unreleased
+## 0.2.0 – 2026-12-25
 
 New, from BMTRS80, BMAmiga and BMA800XL:
 
@@ -78,7 +78,15 @@ Also:
 - PC tests for how frames are paced, the card's cache and the updater
 - GitHub builds each board on a runner of its own, beside the tests
 
-Tested in the PC simulator and its tests only; not yet on a Pi.
+Tested on a Raspberry Pi 5 (8 GB): Windows 98 SE started three times
+without an error with the page fault fix (2 of 5 starts failed before it),
+with sound and clean shutdowns; MS-DOS 6.22; Duke Nukem 3D (95-100%, from
+63-88%) and the Tomb Raider demo (97-100%); the disk image writes and
+read-ahead (125 files copied under MS-DOS, identical); a screen capture;
+starting with a profile. Not yet on a Pi 4: anything since 0.1.0. Only in
+the PC simulator and its tests so far: the Disks menu, the updater, the
+video mode menu, Sync Time Now, the web UI, exFAT sticks, gamepads and
+FujiNet.
 
 ## 0.1.1 – 2026-11-26
 

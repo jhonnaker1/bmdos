@@ -19,14 +19,15 @@ BMDOS wouldn't be possible without the work behind the open source
 projects it builds on. Thanks to their authors and contributors for making
 it available; see the [third-party](docs/THIRD_PARTY.md) acknowledgements.
 
-**Status:** version 0.2.0 (not yet released; 0.1.1 is of 2026-11-26). Tried on a
-Raspberry Pi 5 and a Pi 4: Commander Keen, Doom, Second Reality, One Must
+**Status:** version 0.2.0, of 2026-12-25. Tried on a
+Raspberry Pi 5 and, up to 0.1.0, a Pi 4: Commander Keen, Doom, Second Reality, One Must
 Fall 2097, Duke Nukem 3D and the 3dfx Tomb Raider demo, MS-DOS 6.22 and
 FreeDOS from disk images, and CD images with CD audio. 3D games run at or
 near full speed on the Pi 5 and somewhat slower on the Pi 4; a USB stick
-on the Pi 5. What 0.2.0 adds (disks, profiles, screen captures, the
-updater, the video mode menu), gamepads, exFAT sticks, FujiNet and the web UI have so far
-been tried only in the PC simulator (`tools/hostsim`). See the [changelog](CHANGELOG.md).
+on the Pi 5. 0.2.0 has run on the Pi 5 only, with Windows 98 SE from a hard
+disk image too. Its Disks menu, updater and video mode menu, gamepads,
+exFAT sticks, FujiNet and the web UI have so far been tried only in the PC
+simulator (`tools/hostsim`). See the [changelog](CHANGELOG.md).
 
 - DOS games from a ZIP, as they are downloaded: DOSBox Pure lists the
   programs in it and starts the one you choose (and can remember it)
